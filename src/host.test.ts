@@ -878,6 +878,7 @@ describe('per-agent declaration ownership', () => {
     expect(JSON.stringify(blocked.content)).toContain('installed but not activated')
 
     await call(ctx, filtered, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' })
+    expect((await presentation(ctx, filtered)).names).toContain(DISCOVERABLE_TOOL)
     const allowed = await call(ctx, filtered, DISCOVERABLE_TOOL, { path: 'after.ps1' })
     expect(allowed.isError, JSON.stringify(allowed)).toBe(false)
   })
