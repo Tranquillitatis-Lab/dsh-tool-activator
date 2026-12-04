@@ -139,24 +139,35 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
    */
   const sessionAgents = new WeakMap<Session, Agent>()
 
-  /**
-   * Present the enabled tools for one agent, never re-hiding what it already saw.
-   * The merged set is returned: the prompt has to present exactly what the gate
-   * lets the model call, or a tool the gate keeps would be offered as inactive.
-   */
-  function applyHiding(agent: Agent, catalog: ToolCatalogItem[], enabled: ReadonlySet<string>, policy: ToolPolicy): Set<string> {
-    const previous = enabledSeen.get(agent)
+  function syncGateState(agent: Agent, catalog: ToolCatalogItem[], enabled: ReadonlySet<string>, rememberSeen = true): Set<string> {
+    const previous = rememberSeen ? enabledSeen.get(agent) : undefined
     const merged = new Set(enabled)
     if (previous !== undefined) {
       for (const name of previous)
         merged.add(name)
     }
-    enabledSeen.set(agent, merged)
+    if (rememberSeen)
+      enabledSeen.set(agent, merged)
     gateState.set(agent, { managed: new Set(catalog.flatMap(entry => entry.tools.map(tool => tool.name))), enabled: merged })
-    // What stays declared without deferral is the configuration's decision, not
-    // this session's: the head must not move when an activation commits.
-    hiding.setImmediate(agent, immediateToolNames(policy))
-    hiding.sync(agent, catalog, merged)
+    return merged
+  }
+
+  /**
+   * Present the enabled tools for one agent, never re-hiding what it already saw.
+   * The merged set is returned: the prompt has to present exactly what the gate
+   * lets the model call, or a tool the gate keeps would be offered as inactive.
+   * `hide` is false on hosts that own the declarations: their gate still needs
+   * the current state, but their prompt head must not be rewritten and old
+   * `enabledSeen` values must not resurrect tools the configuration removed.
+   */
+  function applyHiding(agent: Agent, catalog: ToolCatalogItem[], enabled: ReadonlySet<string>, policy: ToolPolicy, hide = true): Set<string> {
+    const merged = syncGateState(agent, catalog, enabled, hide)
+    if (hide) {
+      // What stays declared without deferral is the configuration's decision, not
+      // this session's: the head must not move when an activation commits.
+      hiding.setImmediate(agent, immediateToolNames(policy))
+      hiding.sync(agent, catalog, merged)
+    }
     return merged
   }
 
@@ -179,21 +190,10 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     return supported
   }
 
-  // Latched from the first assembly: hosts that own tool declarations hand the
-  // waterfall a presentation without them, and only those need hiding by
-  // restriction. `undefined` means no assembly has revealed the host yet.
-  let declarationsOwned: boolean | undefined
-  // Learn the host's declaration contract once, before any agent exists: whether the
-  // waterfall still receives `tools` decides if hiding is even needed, and the first
-  // turn has to know it too. A scope-less assembly is enough to tell.
-  const probe = ctx.on('system-prompt/assemble', async (assembly, _context, next) => {
-    declarationsOwned ??= Array.isArray((assembly as AssembledPrompt).tools)
-    return next()
-  }, { prepend: true })
-  void Promise.resolve()
-    .then(async () => ctx.systemPrompt.assemble({}))
-    .catch(() => { })
-    .finally(() => probe())
+  // Whether each agent's host owns the tool declarations. Kept per agent: a
+  // scope-less probe shared one global flag between sessions, so one host could
+  // freeze another session's gate at the wrong answer.
+  const declarationsOwned = new WeakMap<Agent, boolean>()
   // A step resolves its tool set BEFORE it assembles, so an agent that already
   // existed when this plugin loaded (a restored session) would spend its first
   // step with every tool admitted — the assembly hook then narrows them, which is
@@ -201,15 +201,13 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
   // allow-list inside the admission instead makes the first resolution correct no
   // matter who created the agent or when this plugin loaded.
   hiding.setGateResolver(async (agent) => {
-    if (declarationsOwned === true)
-      return
     const policy = policySnapshot()
     const catalog = catalogOf(agent, policy)
     // The route decides the presentation, and the admission awaits it: a step
     // that resolved before the capability was known would declare a filtered head
     // and then switch, which is exactly the one change this gate must not make.
     await routeSupportsUpdates(agent)
-    applyHiding(agent, catalog, enabledToolNames(catalog, policy, activatedHistoryOf(agent).activatedToolIds), policy)
+    applyHiding(agent, catalog, enabledToolNames(catalog, policy, activatedHistoryOf(agent).activatedToolIds), policy, declarationsOwned.get(agent) !== true)
   })
   // A deferred declaration is only offered to the model once its activation
   // commits. Until then the tool is still in the admission — that is what keeps
@@ -278,7 +276,7 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     // `tools` rides along only on hosts that still let this waterfall own the
     // declarations; newer hosts merge the provider-owned schemas afterwards.
     const ownsDeclarations = Array.isArray((assembly as AssembledPrompt).tools)
-    declarationsOwned = ownsDeclarations
+    declarationsOwned.set(agent, ownsDeclarations)
     const catalog = catalogOf(agent, policy)
     const history = historyOf(agent)
     const computed = enabledToolNames(catalog, policy, history.activatedToolIds)
@@ -298,7 +296,7 @@ export function installToolActivator(ctx: Context, config: ToolActivatorConfig):
     // On a host that owns the declarations the gate is what presents an inactive
     // tool, so the prompt reads exactly what the gate presents; a host that still
     // hands over the declarations filters them here instead.
-    const enabled = ownsDeclarations ? computed : applyHiding(agent, catalog, computed, policy)
+    const enabled = applyHiding(agent, catalog, computed, policy, !ownsDeclarations)
     if (!ownsDeclarations && !hiding.installed)
       reportMissingAdmission()
     const instructions = enabled.has('skill') && ctx.tools.get('skill', agent)

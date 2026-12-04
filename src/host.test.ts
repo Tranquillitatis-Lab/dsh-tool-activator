@@ -860,3 +860,26 @@ describe('cache-stable declarations on a route that reads mid-conversation tool 
     expect(events.filter(event => event.type === 'developer/message')).toHaveLength(0)
   })
 })
+
+describe('per-agent declaration ownership', () => {
+  it('does not let a host-owned session freeze another session’s gate', async () => {
+    const { ctx, makeAgent } = await fixture()
+    const { agent: hostOwned } = await makeAgent('host-owned')
+    const unregisterHostTools = ctx.systemPrompt.tools(context => ({
+      schemas: context.scope === hostOwned ? ctx.tools.schemas(hostOwned) : [],
+    }))
+    await ctx.systemPrompt.assemble({ scope: hostOwned, agent: hostOwned })
+    unregisterHostTools()
+
+    const { agent: filtered } = await makeAgent('filtered')
+    await ctx.systemPrompt.assemble({ scope: filtered, agent: filtered })
+    const blocked = await call(ctx, filtered, DISCOVERABLE_TOOL, { path: 'before.ps1' })
+    expect(blocked.isError).toBe(true)
+    expect(JSON.stringify(blocked.content)).toContain('installed but not activated')
+
+    await call(ctx, filtered, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' })
+    expect((await presentation(ctx, filtered)).names).toContain(DISCOVERABLE_TOOL)
+    const allowed = await call(ctx, filtered, DISCOVERABLE_TOOL, { path: 'after.ps1' })
+    expect(allowed.isError, JSON.stringify(allowed)).toBe(false)
+  })
+})
