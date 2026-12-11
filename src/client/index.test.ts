@@ -1,45 +1,20 @@
 import type * as RendererModule from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type { PropsRenderSlots } from '@deepseek-ai/dsh-client-ui-slots'
 import type { ConfigurationScope } from './types'
-import * as cordis from '@deepseek-ai/cordis'
 import { Context } from '@deepseek-ai/cordis'
-import * as slots from '@deepseek-ai/dsh-client-ui-slots'
-import * as React from 'react'
-import * as ReactDom from 'react-dom'
-import * as ReactDomClient from 'react-dom/client'
-import * as JsxRuntime from 'react/jsx-runtime'
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ToolActivatorConfiguration } from './configuration-page'
 import { CONFIGURATION_KEY, CONFIGURATION_REGISTRANT, CONFIGURATION_SLOT, STYLE_TAG_ID } from './constants'
 import * as plugin from './index'
 import { ownedStyleTag } from './styles'
 
-const modules: Readonly<Record<string, unknown>> = {
-  'react': React,
-  'react-dom': ReactDom,
-  'react-dom/client': ReactDomClient,
-  'react/jsx-runtime': JsxRuntime,
-  '@deepseek-ai/cordis': cordis,
-  '@deepseek-ai/dsh-client-ui-slots': slots,
-}
 let SlotRegistry: typeof RendererModule.SlotRegistry
-const originalLoader = Object.getOwnPropertyDescriptor(window, '__ModuleLoader__')
 
 beforeAll(async () => {
-  Object.defineProperty(window, '__ModuleLoader__', {
-    configurable: true,
-    value: {
-      load(definition: { factory: (require: (id: string) => unknown) => unknown }): void {
-        const loaded = definition.factory((id) => {
-          if (!(id in modules))
-            throw new Error(`Unexpected browser module dependency: ${id}`)
-          return modules[id]
-        }) as typeof RendererModule
-        SlotRegistry = loaded.SlotRegistry
-      },
-    },
-  })
+  // The setup file installs the browser module loader before this module graph
+  // loads; the official renderer registers itself through it.
   await import('@deepseek-ai/dsh-client-ui-renderer/client')
+  SlotRegistry = (globalThis as unknown as { __testRendererModule: typeof RendererModule }).__testRendererModule.SlotRegistry
 })
 
 const disposers: (() => void | Promise<void>)[] = []
@@ -48,13 +23,6 @@ afterEach(async () => {
   for (const dispose of disposers.splice(0).reverse())
     await dispose()
   document.querySelectorAll('style[data-plugin-css]').forEach(tag => tag.remove())
-})
-
-afterAll(() => {
-  if (originalLoader)
-    Object.defineProperty(window, '__ModuleLoader__', originalLoader)
-  else
-    Reflect.deleteProperty(window, '__ModuleLoader__')
 })
 
 const scope: ConfigurationScope = {

@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { ToolSchema } from '@deepseek-ai/dsh-llm'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { ToolHiding } from './admission-gating'
 import type { ToolPolicy } from './shared'
 import type { ActivationCatalog } from './types'
 import { buildToolCatalog } from './catalog'
@@ -15,20 +16,25 @@ const REMOTE_METHODS = '@deepseek-ai/dsh-typert-protocol/remote-methods'
  * from the config document.
  */
 export class ToolActivatorRemote {
-  constructor(private readonly ctx: Context, private readonly policy: () => ToolPolicy) {}
+  constructor(
+    private readonly ctx: Context,
+    private readonly policy: () => ToolPolicy,
+    private readonly hiding: ToolHiding,
+  ) {}
 
   /**
    * Every tool this installation can expose. A scope-less read only sees the
    * global registry, so the live agents' scopes are unioned in: those are the
-   * tools a session can actually reach.
+   * tools a session can actually reach. The gate's catalog reads the original
+   * `getAll`, so activation never hides a registered tool from this view.
    */
-  private schemas(): ToolSchema[] {
-    const byName = new Map<string, ToolSchema>()
-    for (const schema of this.ctx.tools.schemas())
-      byName.set(schema.name, schema)
+  private schemas(): readonly ToolDefinition[] {
+    const byName = new Map<string, ToolDefinition>()
+    for (const definition of this.hiding.catalog())
+      byName.set(definition.name, definition)
     for (const agent of this.agents()) {
-      for (const schema of this.ctx.tools.schemas(agent))
-        byName.set(schema.name, schema)
+      for (const definition of this.hiding.catalog(agent))
+        byName.set(definition.name, definition)
     }
     return [...byName.values()]
   }
@@ -40,7 +46,7 @@ export class ToolActivatorRemote {
 
   catalog(): ActivationCatalog {
     const policy = this.policy()
-    const activator: ToolSchema | undefined = this.schemas().find(schema => schema.name === ACTIVATOR_TOOL_NAME)
+    const activator: ToolDefinition | undefined = this.schemas().find(definition => definition.name === ACTIVATOR_TOOL_NAME)
     return {
       autoGroupMcp: policy.autoGroupMcp,
       basicTools: [...policy.basicTools],
@@ -72,7 +78,7 @@ export class ToolActivatorRemote {
   }
 }
 
-export function provideToolActivatorRemote(ctx: Context, policy: () => ToolPolicy): void {
+export function provideToolActivatorRemote(ctx: Context, policy: () => ToolPolicy, hiding: ToolHiding): void {
   Object.defineProperty(ToolActivatorRemote.prototype, REMOTE_METHODS, {
     value: Object.freeze({
       version: 1,
@@ -82,7 +88,7 @@ export function provideToolActivatorRemote(ctx: Context, policy: () => ToolPolic
     configurable: true,
     writable: false,
   })
-  const remote = new ToolActivatorRemote(ctx, policy)
+  const remote = new ToolActivatorRemote(ctx, policy, hiding)
   Reflect.set(remote, 'typertRemote', Object.freeze({
     service: remote,
     serviceKey: SETTINGS_REMOTE_NAMESPACE,

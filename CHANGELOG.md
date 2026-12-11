@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.8.0
+
+基线升级到 dsh `0.2.3-alpha.3`：开发依赖与最低 peer 范围同步为 `>=0.2.3-alpha.3`。
+
+### 适配
+
+- 工具声明改由宿主的 `tools.getAll(scope)` 提供。插件在每次解析时按当前配置与激活历史收窄该视图，不再 patch 已移除的 `tools.resolve()`；激活与配置变化都从下一次解析起生效。
+- 提示装配按新的 `PromptPresentation` 契约只重写工具说明节与运行时上下文，工具声明归宿主所有。
+- 会话投影通过 `sessionProjections.register()` 的异步句柄读取激活历史；PTC 子调用事件的类型由 `@deepseek-ai/dsh-tool-registry-ptc` 提供。
+- 工具批量执行、`ToolExecutionResult`、SDK 渲染器与 PTC 运行结果按 0.2.3 API 更新；Python SDK 渲染随宿主移除。
+- 未再发布的 `@deepseek-ai/dsh-invariants` 开发依赖移除；`cordis`、`cosmokit`、`schemastery`、`zod` 升到与 0.2.3-alpha.3 配套的版本。
+
+### 其它
+
+- 新增 `@deepseek-ai/dsh-tool-registry-native`、`@deepseek-ai/dsh-tool-registry-ptc`、`@deepseek-ai/dsh-workflow-ptc` 开发依赖，用于真实宿主契约测试。
+
 ## 0.7.1
 
 修复「添加分组」必然失败：新分组以空标识符起步，而配置页又把整份 `groups` 随每次改动写回，Config schema 拒绝该文档后页面回滚，卡片随即消失并提示「宿主拒绝了本次修改。」（#11）。

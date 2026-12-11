@@ -1,91 +1,42 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ToolCatalogItem } from './types'
 
-/**
- * The host's step admission: the tools one step is allowed to call. Only the
- * shape this plugin needs — the host owns the real type, and 0.2.0-rc.2 has no
- * admission at all.
- */
-interface ResolvedToolSetLike {
-  dispose: () => void
-  view: (scope?: unknown) => ReadonlyMap<string, unknown>
-}
-
-interface ToolActivationContextLike {
-  agent?: Agent
-}
-
-/** The tools service as this gate needs it; `resolve` is public since 0.2.2. */
+/** The tools service as this gate needs it; `getAll` is the step admission since dsh 0.2.3. */
 interface ToolsHost {
-  resolve?: (context: ToolActivationContextLike) => Promise<ResolvedToolSetLike>
+  getAll?: (scope?: unknown) => readonly ToolDefinition[]
   [key: string]: unknown
 }
 
 /**
- * How an inactive tool leaves the model's face.
+ * The admitted tool face: the entries one step declares.
  *
- * `filter` removes it from the step admission, which removes it from the
- * provider-owned declaration list as well — the request head changes on every
- * activation, and the provider's cached prefix with it. `defer` keeps every
- * definition in place and marks the inactive ones `deferLoading`, so the
- * declaration list never changes; the host then makes an entry callable through
- * a mid-conversation `tool_addition` instead.
+ * dsh 0.2.3 derives model declarations from `tools.getAll(scope)`, so
+ * narrowing that view hides an inactive tool from both the prompt and
+ * dispatch. There is no separate registry face to preserve any more: the
+ * catalog reads the original method directly, so the settings page and any
+ * plugin probing its own registration still see what is really registered.
  */
-export type AdmissionMode = 'filter' | 'defer'
-
-export interface AdmissionGate {
-  /** The tools this agent may call in its next step. */
-  setAllowed: (agent: Agent, allowed: ReadonlySet<string>) => void
-  /** How inactive tools are presented for one agent. */
-  setMode: (agent: Agent, mode: AdmissionMode) => void
-  /**
-   * The names declared without deferral, whatever the session activated.
-   *
-   * The declaration an activation would rewrite is the whole cost this gate
-   * avoids: a deferred tool stays deferred after it is activated, and the
-   * mid-conversation `tool_addition` is what makes it callable. Only the tools
-   * that are always in the model's face are declared immediate, so the list is a
-   * function of the configuration — never of the session.
-   */
-  setImmediate: (agent: Agent, names: ReadonlySet<string>) => void
-  /**
-   * Resolve the allow-list for an agent that has none yet.
-   *
-   * A step resolves its tool set before it assembles, so the allow-list has to
-   * exist before the first resolution — not after an assembly that would
-   * install it.
-   */
-  setResolver: (resolve: (agent: Agent) => void | Promise<void>) => void
-  /** Forget one agent. */
-  forget: (agent: Agent) => void
-  /** Put the host's own `resolve` back. */
-  restore: () => void
-  /** Whether the host exposes the step admission this gate narrows. */
-  readonly installed: boolean
-}
-
 export interface ToolHiding {
   /**
-   * Present the tools this plugin enabled, in the mode the agent's route can
-   * carry.
+   * Present the tools this plugin enabled for one agent, never re-hiding what
+   * it already saw.
    *
-   * The registry view stays untouched on purpose: `tools.schemas(scope)` is the
-   * scope's real tool face, and every reader of it — this plugin's settings
-   * page, a plugin that probes its own registration, the host's own plugins —
-   * must see what is really registered. Filtering there made a plugin that
-   * registers a per-agent tool read its own registration back as missing, and
-   * it withdraw the registration it had just made.
+   * `sync` is called from the first resolution of a step and from every
+   * assembly, so the allow-list exists before the host derives declarations.
    */
   sync: (agent: Agent, catalog: readonly ToolCatalogItem[], enabled: ReadonlySet<string>) => HidingResult
   /** Resolve the allow-list for an agent that has none yet. */
-  setGateResolver: (resolve: (agent: Agent) => void | Promise<void>) => void
-  /** Present this agent's inactive tools in the given mode. */
-  setMode: (agent: Agent, mode: AdmissionMode) => void
-  /** The names declared without deferral, whatever the session activated. */
-  setImmediate: (agent: Agent, names: ReadonlySet<string>) => void
+  setGateResolver: (resolve: (agent: Agent) => void) => void
+  /** The tools this agent could see without this plugin's admission. */
+  catalog: (agent?: Agent) => readonly ToolDefinition[]
+  /** Drop this plugin's allow-list, leaving the host's own admission. */
+  reset: (agent: Agent) => void
   /** Forget one agent. */
   forget: (agent: Agent) => void
+  /** Put the host's own `getAll` back. */
+  restore: () => void
   /** Whether the host exposes the step admission this gate narrows. */
   readonly installed: boolean
 }
@@ -96,158 +47,103 @@ export interface HidingResult {
   deny: number
   total: number
   installed: boolean
-  mode: AdmissionMode
-}
-
-/**
- * The same definition with deferred loading requested.
- *
- * The host copies this flag into the declaration it merges after the prompt
- * waterfall (`projectToolSchema`), which is the one place this plugin can still
- * reach the request head on dsh >= 0.2.2.
- */
-function deferred(definition: unknown): unknown {
-  const tool = definition as { deferLoading?: boolean }
-  if (tool === null || typeof tool !== 'object' || tool.deferLoading === true)
-    return definition
-  return { ...(definition as Record<string, unknown>), deferLoading: true }
 }
 
 /**
  * Narrows the host's step admission to the tools this plugin enabled.
  *
- * Returns `undefined` on hosts without an admission contract (0.2.0-rc.2 and
- * 0.2.1): those hosts hand the tool declarations to the prompt assembly, and
+ * Returns `undefined` on hosts without the admission contract (before dsh
+ * 0.2.3): those hosts hand the tool declarations to the prompt assembly, and
  * the assembly is where the hiding happens there.
  */
-export function installAdmissionGating(tools: unknown): AdmissionGate | undefined {
+export function installAdmissionGating(tools: unknown): ToolHiding | undefined {
   const service = tools as ToolsHost
   let owner: ToolsHost | undefined = service
-  while (owner !== undefined && owner !== null && !Object.hasOwn(owner, 'resolve'))
+  while (owner !== undefined && owner !== null && Object.hasOwn(owner, 'getAll') === false)
     owner = Object.getPrototypeOf(owner) as ToolsHost | undefined
-  if (owner === undefined || owner === null || typeof owner.resolve !== 'function')
+  if (owner === undefined || owner === null || typeof owner.getAll !== 'function')
     return undefined
 
-  const original = owner.resolve
-  const descriptor = Object.getOwnPropertyDescriptor(owner, 'resolve')
+  const original = owner.getAll
+  const descriptor = Object.getOwnPropertyDescriptor(owner, 'getAll')
   const allowed = new WeakMap<Agent, ReadonlySet<string>>()
-  const modes = new WeakMap<Agent, AdmissionMode>()
-  const immediate = new WeakMap<Agent, ReadonlySet<string>>()
-  let resolver: ((agent: Agent) => void | Promise<void>) | undefined
+  let resolver: ((agent: Agent) => void) | undefined
 
-  const gate: AdmissionGate = {
+  const gate: ToolHiding = {
     get installed() {
       return true
     },
-    setAllowed(agent, next) {
-      allowed.set(agent, next)
+    sync(agent, catalog, enabled) {
+      allowed.set(agent, enabled)
+      const managed = new Set(catalog.flatMap(entry => entry.tools.map(tool => tool.name)))
+      return {
+        deny: [...managed].filter(name => !enabled.has(name)).length,
+        total: managed.size,
+        installed: true,
+      }
     },
-    setMode(agent, mode) {
-      modes.set(agent, mode)
-    },
-    setImmediate(agent, names) {
-      immediate.set(agent, names)
-    },
-    setResolver(next) {
+    setGateResolver(next) {
       resolver = next
+    },
+    catalog(agent?: Agent) {
+      return original.call(service, agent) as readonly ToolDefinition[]
+    },
+    reset(agent) {
+      allowed.delete(agent)
     },
     forget(agent) {
       allowed.delete(agent)
-      modes.delete(agent)
-      immediate.delete(agent)
     },
     restore() {
       if (descriptor === undefined)
-        Reflect.deleteProperty(owner as ToolsHost, 'resolve')
+        Reflect.deleteProperty(owner as ToolsHost, 'getAll')
       else
-        Object.defineProperty(owner as ToolsHost, 'resolve', descriptor)
+        Object.defineProperty(owner as ToolsHost, 'getAll', descriptor)
     },
   }
 
-  Object.defineProperty(owner, 'resolve', {
+  Object.defineProperty(owner, 'getAll', {
     configurable: true,
     enumerable: descriptor?.enumerable ?? false,
     writable: true,
-    async value(this: unknown, context: ToolActivationContextLike): Promise<ResolvedToolSetLike> {
-      const agent = context.agent
-      // The presentation has to be decided before the host derives this step's
-      // declarations from it: deciding it one step later would change the head
-      // once, which is the whole cost this gate exists to avoid.
-      if (agent !== undefined && !allowed.has(agent) && resolver !== undefined)
-        await resolver(agent)
-      const toolSet = await original.call(this, context)
-      const allow = agent === undefined ? undefined : allowed.get(agent)
-      if (allow === undefined)
-        return toolSet
-      const mode = agent === undefined ? 'filter' : modes.get(agent) ?? 'filter'
-      const kept = agent === undefined ? undefined : immediate.get(agent)
-      return {
-        dispose: () => toolSet.dispose(),
-        view: (scope?: unknown) => {
-          const visible = toolSet.view(scope)
-          const narrowed = new Map<string, unknown>()
-          for (const [name, definition] of visible) {
-            if (mode === 'defer') {
-              // Deferral is a property of the configuration, not of the session:
-              // activating a tool must leave this map byte-identical, or the host
-              // logs a new request header and the cached prefix is lost.
-              narrowed.set(name, kept?.has(name) === true ? definition : deferred(definition))
-              continue
-            }
-            if (allow.has(name))
-              narrowed.set(name, definition)
-          }
-          return narrowed
-        },
-      }
+    value(this: unknown, scope?: unknown): readonly ToolDefinition[] {
+      const all = original.call(this, scope) as readonly ToolDefinition[]
+      if (scope === undefined)
+        return all
+      const agent = scope as Agent
+      // Resolve on every read, never only on the first: activation and a
+      // configuration change both have to reach the very next resolution, or an
+      // inactive tool stays callable for a whole step.
+      resolver?.(agent)
+      const allow = allowed.get(agent)
+      return allow === undefined ? all : all.filter(definition => allow.has(definition.name))
     },
   })
 
   return gate
 }
 
+const EMPTY_HIDING: ToolHiding = {
+  installed: false,
+  sync: (_agent, catalog) => ({ deny: 0, total: catalog.length, installed: false }),
+  setGateResolver: () => {},
+  catalog: () => [],
+  reset: () => {},
+  forget: () => {},
+  restore: () => {},
+}
+
 /**
- * The plugin's hiding: present the step admission, never rewrite the registry.
+ * The plugin's hiding: present the step admission, never rewrite registrations.
  *
- * The catalog, the settings page and every other reader of the registry keep
- * seeing the real tool face, so a tool that another plugin registers into an
- * agent stays visible to whoever reads it back.
+ * The catalog, the settings page and every other reader of the original method
+ * keep seeing the real tool face, so a tool that another plugin registers into
+ * an agent stays visible to whoever reads it back.
  */
 export function createToolHiding(ctx: Context): ToolHiding {
   const gate = installAdmissionGating(ctx.tools)
-  ctx.effect(() => () => gate?.restore())
-  const modes = new WeakMap<Agent, AdmissionMode>()
-  const immediate = new WeakMap<Agent, ReadonlySet<string>>()
-  return {
-    get installed() {
-      return gate !== undefined
-    },
-    sync(agent, catalog, enabled) {
-      const names = catalog.flatMap(entry => entry.tools).map(tool => tool.name)
-      const mode = modes.get(agent) ?? 'filter'
-      gate?.setAllowed(agent, enabled)
-      gate?.setMode(agent, mode)
-      gate?.setImmediate(agent, immediate.get(agent) ?? new Set())
-      return {
-        deny: names.filter(name => !enabled.has(name)).length,
-        total: names.length,
-        installed: gate !== undefined,
-        mode,
-      }
-    },
-    setGateResolver(resolve) {
-      gate?.setResolver(resolve)
-    },
-    setMode(agent, mode) {
-      modes.set(agent, mode)
-    },
-    setImmediate(agent, names) {
-      immediate.set(agent, names)
-    },
-    forget(agent) {
-      modes.delete(agent)
-      immediate.delete(agent)
-      gate?.forget(agent)
-    },
-  }
+  if (gate === undefined)
+    return EMPTY_HIDING
+  ctx.effect(() => () => gate.restore())
+  return gate
 }

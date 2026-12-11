@@ -4,14 +4,16 @@ import type { ToolCallId as CallId } from '@deepseek-ai/dsh-llm'
 import type { PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
+import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { ApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import type { ToolActivatorConfig } from './config'
 import type { ToolPolicy } from './shared'
+import type { ActivationHistory } from './types'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { AgentRegistry } from '@deepseek-ai/dsh-agent'
-import { createAssistantMessage, createToolResultMessage, projectToolUpdates, ToolCallId } from '@deepseek-ai/dsh-llm'
+import { createAssistantMessage, createToolResultMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { SandboxPolicyService, setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy'
 import { createScope } from '@deepseek-ai/dsh-scope'
@@ -19,6 +21,8 @@ import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { SkillRegistry } from '@deepseek-ai/dsh-skill'
 import { renderContextSnapshot, renderPrompt, SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { PtcToolRegistry } from '@deepseek-ai/dsh-tool-registry-ptc'
 import { defineTool, ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { ApprovalService, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -49,11 +53,11 @@ class IntegrationPtcRuntime extends PtcRuntime {
     try {
       const value = await tools.activate_tools({ identifiers: [DISCOVERABLE_TOOL], reason: `Run ${DISCOVERABLE_TOOL}` })
       if (spec.program === 'activate then fail')
-        return { logs: [], error: { kind: 'exception', message: 'The fixture program failed after activation' } }
-      return { logs: [], value }
+        return { output: [], error: { kind: 'exception', message: 'The fixture program failed after activation' } }
+      return { output: [], value }
     }
     catch (error) {
-      return { logs: [], error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
+      return { output: [], error: { kind: 'exception', message: error instanceof Error ? error.message : String(error) } }
     }
   }
 }
@@ -119,7 +123,17 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
       ptc = new IntegrationPtcRuntime(owner)
     }))
   }
-  services.push(await ctx.plugin(ToolRuntime, { mode: options.mode ?? 'native' }))
+  services.push(await ctx.plugin({
+    name: 'fixture-working-directory',
+    apply(owner: Context): void {
+      owner.provide('workingDirectory', {
+        get: () => FIXTURE_CWD,
+        ensure: async (): Promise<string> => FIXTURE_CWD,
+      })
+    },
+  }))
+  services.push(await ctx.plugin(nativeRegistry))
+  services.push(await ctx.plugin(ToolRuntime))
   if (options.approval)
     services.push(await ctx.plugin(ApprovalService, { policy: options.approvalPolicy ?? 'ask' }))
   if (options.skills)
@@ -133,8 +147,8 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
   const fiber = await ctx.plugin({
     name: plugin.name,
     inject: plugin.inject,
-    apply(owner: Context): void {
-      plugin.apply(owner, config)
+    async apply(owner: Context): Promise<void> {
+      await plugin.apply(owner, config)
     },
   })
   services.push(fiber)
@@ -166,6 +180,7 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
       session,
       ctx,
       options: {},
+      model: { current: () => undefined, select: () => {} },
       status: 'idle' as const,
       inbox,
       cancel: unused,
@@ -178,6 +193,14 @@ async function fixture(options: FixtureOptions = {}): Promise<Fixture> {
     } satisfies Agent
     const scope = createScope(ctx, agent)
     agent.ctx = scope.ctx
+    if (options.mode === 'ptc') {
+      scope.ctx.inject(['tools'], (owner) => {
+        cleanups.push(owner.tools.setRoot(new PtcToolRegistry(owner, {
+          name: 'run_code',
+          ...(ptc === undefined ? {} : { runtime: ptc }),
+        })))
+      })
+    }
     const unregister = await ctx.agents.register(agent)
     const close = async (): Promise<void> => {
       await unregister()
@@ -214,10 +237,18 @@ function startCall(session: Session, name: string, args: unknown, callId: CallId
   session.append('tool/call', { turn: 1, step: 1, name, callId, arguments: argumentsJson })
 }
 
-async function call(ctx: Context, agent: Agent, name: string, args: unknown, id = 'fixture-call', signal = new AbortController().signal): Promise<ReturnType<Context['tools']['execute']> extends Promise<infer T> ? T : never> {
+async function call(ctx: Context, agent: Agent, name: string, args: unknown, id = 'fixture-call', signal = new AbortController().signal): Promise<ToolExecutionResult> {
   const callId = ToolCallId(id)
   startCall(agent.session, name, args, callId)
-  const result = await ctx.tools.execute({ agent, name, arguments: args, callId, signal })
+  const batch = await ctx.tools.execute({
+    agent,
+    signal,
+    calls: [{ type: 'tool-call', id: callId, name, arguments: JSON.stringify(args) }],
+  })
+  const result = batch.results[0]!.result
+  // The PTC bridge appends its dispatch events from a log task; let it flush
+  // before a test observes the session.
+  await new Promise(resolve => setTimeout(resolve, 0))
   agent.session.append('tool/result', {
     turn: 1,
     step: 1,
@@ -294,7 +325,12 @@ describe('real rc.2 host contracts', () => {
     const { agent } = await makeAgent('before-durable-result')
     const callId = ToolCallId('not-yet-logged')
     startCall(agent.session, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' }, callId)
-    const result = await ctx.tools.execute({ agent, name: 'activate_tools', arguments: { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' }, callId, signal: new AbortController().signal })
+    const batch = await ctx.tools.execute({
+      agent,
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: callId, name: 'activate_tools', arguments: JSON.stringify({ identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' }) }],
+    })
+    const result = batch.results[0]!.result
     expect(result.isError, JSON.stringify(result)).toBe(false)
     expect((await presentation(ctx, agent)).names).not.toContain(DISCOVERABLE_TOOL)
     agent.session.append('tool/result', { turn: 1, step: 1, message: createToolResultMessage({ callId, content: result.content, isError: result.isError }) }, { surfaceOp: 'append' })
@@ -454,7 +490,12 @@ describe('real rc.2 host contracts', () => {
     expect(ctx.sessionProjections.stateOf(agent.session, 'tool-activator:activation')).toBeUndefined()
     const without = await ctx.systemPrompt.assemble({ scope: agent, agent })
     expect(without.contexts.map(context => context.name)).not.toContain('tool-activator:context')
-    const reloaded = await ctx.plugin({ inject: plugin.inject, apply: (owner: Context): void => plugin.apply(owner, Config({ requireApproval: false })) })
+    const reloaded = await ctx.plugin({
+      inject: plugin.inject,
+      async apply(owner: Context): Promise<void> {
+        await plugin.apply(owner, Config({ requireApproval: false }))
+      },
+    })
     cleanups.push(() => reloaded.dispose())
     expect((await presentation(ctx, agent)).names).toEqual(['activate_tools', 'glob', 'grep', DISCOVERABLE_TOOL, 'read', 'write'])
   })
@@ -474,10 +515,16 @@ describe('real approval and final policy boundary', () => {
     const content = mode === 'native' ? result.content : dispatch?.type === 'tool/ptc-dispatch' ? dispatch.data.content : []
     expect(receiptFromContent(content)?.approvalRequired).toBe(false)
     expect(events.some(event => event.type === 'approval/asked' || event.type === 'approval/decided')).toBe(false)
-    expect((await presentation(ctx, agent)).text).toContain(DISCOVERABLE_GUIDE)
+    if (mode === 'native')
+      expect((await presentation(ctx, agent)).text).toContain(DISCOVERABLE_GUIDE)
+    else
+      expect((await presentation(ctx, agent)).text).toMatch(new RegExp(`\\n {2}${DISCOVERABLE_TOOL}: `, 'u'))
     closeTurn(agent.session)
     const restored = await makeAgent(`full-access-restored-${mode}`, JSON.parse(JSON.stringify(events)))
-    expect((await presentation(ctx, restored.agent)).text).toContain(DISCOVERABLE_GUIDE)
+    if (mode === 'native')
+      expect((await presentation(ctx, restored.agent)).text).toContain(DISCOVERABLE_GUIDE)
+    else
+      expect((await presentation(ctx, restored.agent)).text).toMatch(new RegExp(`\\n {2}${DISCOVERABLE_TOOL}: `, 'u'))
   })
 
   it.each([false, true])('honors a full-access deployment default with approval service present=%s', async (approval) => {
@@ -630,21 +677,19 @@ describe('real approval and final policy boundary', () => {
 })
 
 describe('real PTC bridge and SDK presentation', () => {
-  it.each(['typescript', 'python'])('filters the %s SDK while preserving the run_code transport and PTC-only rule', async (language) => {
-    const { ctx, ptc, makeAgent } = await fixture({ mode: 'ptc' })
-    ptc!.language = language
-    const { agent } = await makeAgent(`sdk-${language}`)
+  it('filters the typescript SDK while preserving the run_code transport and PTC-only rule', async () => {
+    const { ctx, makeAgent } = await fixture({ mode: 'ptc' })
+    const { agent } = await makeAgent('sdk-typescript')
     const before = await presentation(ctx, agent)
     expect(before.names).toEqual(['run_code'])
     expect(before.text).toContain('activate_tools')
-    expect(before.text).toContain('WRITE FULL GUIDE')
     expect(before.text).not.toContain(DISCOVERABLE_GUIDE)
-    expect(before.text).not.toMatch(new RegExp(language === 'typescript' ? `\\n {2}${DISCOVERABLE_TOOL}: ` : `\\n {4}async def ${DISCOVERABLE_TOOL}\\(`, 'u'))
+    expect(before.text).not.toMatch(new RegExp(`\\n {2}${DISCOVERABLE_TOOL}: `, 'u'))
     const activated = await call(ctx, agent, 'run_code', { code: 'activate', description: 'Activate the shell tool' })
     expect(activated.isError).toBe(false)
     const after = await presentation(ctx, agent)
     expect(after.names).toEqual(['run_code'])
-    expect(after.text).toMatch(new RegExp(language === 'typescript' ? `\\n {2}${DISCOVERABLE_TOOL}: ` : `\\n {4}async def ${DISCOVERABLE_TOOL}\\(`, 'u'))
+    expect(after.text).toMatch(new RegExp(`\\n {2}${DISCOVERABLE_TOOL}: `, 'u'))
     expect(after.text).toContain(DISCOVERABLE_GUIDE)
     expect(after.text).toContain('run_code')
     const direct = await call(ctx, agent, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' }, 'illegal-native-ptc')
@@ -656,6 +701,8 @@ describe('real PTC bridge and SDK presentation', () => {
     const { agent, events } = await makeAgent('spill-order')
     const result = await call(ctx, agent, 'run_code', { code: 'activate', description: 'Activate the shell tool' })
     expect(result.isError, JSON.stringify(result)).toBe(false)
+    // The bridge logs the nested dispatch from a log task; give it a turn.
+    await new Promise(resolve => setTimeout(resolve, 20))
     const dispatch = events.find(event => event.type === 'tool/ptc-dispatch')
     expect(dispatch?.type).toBe('tool/ptc-dispatch')
     if (dispatch?.type !== 'tool/ptc-dispatch')
@@ -666,10 +713,10 @@ describe('real PTC bridge and SDK presentation', () => {
       state: { activatedTools: [{ identifier: DISCOVERABLE_TOOL, name: DISCOVERABLE_TOOL, apiCount: 1 }] },
     })
     expect(dispatch.data.content).not.toEqual([{ type: 'text', text: 'Spilled to a result locator' }])
-    expect((await presentation(ctx, agent)).text).toContain(DISCOVERABLE_GUIDE)
+    expect((await presentation(ctx, agent)).text).toMatch(new RegExp(`\\n {2}${DISCOVERABLE_TOOL}: `, 'u'))
     closeTurn(agent.session)
     const restored = await makeAgent('spill-restored', JSON.parse(JSON.stringify(events)))
-    expect((await presentation(ctx, restored.agent)).text).toContain(DISCOVERABLE_GUIDE)
+    expect((await presentation(ctx, restored.agent)).text).toMatch(new RegExp(`\\n {2}${DISCOVERABLE_TOOL}: `, 'u'))
   })
 
   it('does not retain a PTC sub-activation if the outer program fails after that sub-call succeeds', async () => {
@@ -679,7 +726,7 @@ describe('real PTC bridge and SDK presentation', () => {
     expect(result.isError).toBe(true)
     expect(events.some(event => event.type === 'tool/ptc-dispatch' && !event.data.isError && receiptFromContent(event.data.content))).toBe(true)
     expect((await presentation(ctx, agent)).text).not.toContain(DISCOVERABLE_GUIDE)
-    expect(ctx.sessionProjections.stateOf(agent.session, 'tool-activator:activation')?.activatedToolIds).toEqual([])
+    expect((ctx.sessionProjections.stateOf(agent.session, 'tool-activator:activation') as ActivationHistory | undefined)?.activatedToolIds).toEqual([])
   })
 
   it('preserves approval audit binding to the real PTC sub-call identity', async () => {
@@ -693,7 +740,7 @@ describe('real PTC bridge and SDK presentation', () => {
     const result = await call(ctx, agent, 'run_code', { code: 'activate', description: 'Activate after approval' })
     expect(result.isError, JSON.stringify(result)).toBe(false)
     expect(asks).toEqual(['fixture-call:ptc:1'])
-    expect((await presentation(ctx, agent)).text).toContain(DISCOVERABLE_GUIDE)
+    expect((await presentation(ctx, agent)).text).toMatch(new RegExp(`\\n {2}${DISCOVERABLE_TOOL}: `, 'u'))
   })
 
   it('presents the PTC SDK for the transport tool', async () => {
@@ -769,95 +816,44 @@ describe('real skill fallback and result policy', () => {
   })
 })
 
-describe('cache-stable declarations on a route that reads mid-conversation tool changes', () => {
-  it('announces the activation instead of rewriting the request head', async () => {
+describe('activation updates the step admission', () => {
+  it('adds the activated tool to the next presentation without writing a developer message', async () => {
     const { ctx, makeAgent } = await fixture()
-    cleanups.push(ctx.provide('llm', { resolveModelInfo: async () => ({ toolUpdate: 'addition-only' }) }))
-    const { agent, events } = await makeAgent('appending-head')
-    agent.options.provider = 'fixture'
-    agent.options.model = 'fixture'
-    const initial = await ctx.systemPrompt.assemble({ scope: agent, agent })
-    const headerSeq = agent.session.append('request/header', {
-      header: { config: { provider: 'fixture', model: 'fixture' }, tools: initial.tools },
-      reason: 'initial',
-    }).seq
+    const { agent, events } = await makeAgent('admission-update')
+    const initial = await presentation(ctx, agent)
+    expect(initial.names).not.toContain(DISCOVERABLE_TOOL)
 
     const result = await call(ctx, agent, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' })
     expect(result.isError, JSON.stringify(result)).toBe(false)
 
-    const after = await ctx.systemPrompt.assemble({ scope: agent, agent })
-    expect(after.tools).toEqual(initial.tools)
-    expect(after.tools.find(tool => tool.name === DISCOVERABLE_TOOL)?.deferLoading).toBe(true)
-    expect(after.tools.filter(tool => tool.deferLoading !== true).map(tool => tool.name)).toEqual(['activate_tools', 'glob', 'grep', 'read', 'write'])
-
-    const announcement = events.filter(event => event.type === 'developer/message')
-    expect(announcement).toHaveLength(1)
-    expect(announcement[0]!.data).toMatchObject({
-      headerSeq,
-      message: { source: { kind: 'tool-activator' }, content: [{ type: 'tool-addition', toolName: DISCOVERABLE_TOOL }] },
-    })
-
-    // The wire projection keeps the stable declaration list and serves the
-    // addition after it, which is exactly what preserves the cached prefix.
-    const projected = projectToolUpdates(agent.session.deriveMessages(), after.tools, 'addition-only', agent.session.toolHistory())
-    expect(projected.tools?.map(tool => tool.name)).toEqual(initial.tools.map(tool => tool.name))
-    expect(projected.messages.filter(message => message.role === 'developer')).toHaveLength(1)
-  })
-
-  it('announces each newly enabled tool once and never re-announces it', async () => {
-    const { ctx, makeAgent } = await fixture()
-    cleanups.push(ctx.provide('llm', { resolveModelInfo: async () => ({ toolUpdate: 'addition-only' }) }))
-    const { agent, events } = await makeAgent('announce-once')
-    agent.options.provider = 'fixture'
-    agent.options.model = 'fixture'
-    const initial = await ctx.systemPrompt.assemble({ scope: agent, agent })
-    agent.session.append('request/header', {
-      header: { config: { provider: 'fixture', model: 'fixture' }, tools: initial.tools },
-      reason: 'initial',
-    })
-    await call(ctx, agent, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' })
-    await presentation(ctx, agent)
-    await presentation(ctx, agent)
-    expect(events.filter(event => event.type === 'developer/message')).toHaveLength(1)
-    expect((await presentation(ctx, agent)).text).toContain(DISCOVERABLE_GUIDE)
-  })
-
-  it('waits for the next open step instead of writing into a closed one', async () => {
-    const { ctx, makeAgent } = await fixture()
-    cleanups.push(ctx.provide('llm', { resolveModelInfo: async () => ({ toolUpdate: 'addition-only' }) }))
-    const { agent, events } = await makeAgent('announce-closed-step')
-    agent.options.provider = 'fixture'
-    agent.options.model = 'fixture'
-    const initial = await ctx.systemPrompt.assemble({ scope: agent, agent })
-    agent.session.append('request/header', {
-      header: { config: { provider: 'fixture', model: 'fixture' }, tools: initial.tools },
-      reason: 'initial',
-    })
-    await call(ctx, agent, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' })
-
-    // `developer/message` is step-scoped; between `step/end` and the next
-    // `step/start` the last coordinates name a closed step.
-    agent.session.append('step/end', { turn: 1, step: 1 })
-    await presentation(ctx, agent)
+    const after = await presentation(ctx, agent)
+    expect(after.names).toContain(DISCOVERABLE_TOOL)
+    expect(after.text).toContain(DISCOVERABLE_GUIDE)
+    // The host owns the declarations on dsh >= 0.2.3; activation is an
+    // admission change, not a developer-message rewrite.
     expect(events.filter(event => event.type === 'developer/message')).toHaveLength(0)
-
-    agent.session.append('step/start', { turn: 1, step: 2 })
-    await presentation(ctx, agent)
-    const announcements = events.filter(event => event.type === 'developer/message')
-    expect(announcements).toHaveLength(1)
-    expect(announcements[0]!.data).toMatchObject({ turn: 1, step: 2 })
   })
 
-  it('keeps rewriting the declaration list on a route that cannot read mid-conversation changes', async () => {
+  it('keeps the activated tool visible across assemblies', async () => {
     const { ctx, makeAgent } = await fixture()
-    cleanups.push(ctx.provide('llm', { resolveModelInfo: async () => ({}) }))
-    const { agent, events } = await makeAgent('plain-route')
-    agent.options.provider = 'fixture'
-    agent.options.model = 'fixture'
-    await presentation(ctx, agent)
+    const { agent } = await makeAgent('admission-stable')
     await call(ctx, agent, 'activate_tools', { identifiers: [DISCOVERABLE_TOOL], reason: 'Run the shell' })
-    expect((await presentation(ctx, agent)).names).toContain(DISCOVERABLE_TOOL)
-    expect(events.filter(event => event.type === 'developer/message')).toHaveLength(0)
+    await presentation(ctx, agent)
+    const after = await presentation(ctx, agent)
+
+    expect(after.names).toContain(DISCOVERABLE_TOOL)
+    expect(after.text).toContain(DISCOVERABLE_GUIDE)
+  })
+
+  it('drops a tool the configuration removes from the presentation', async () => {
+    const { ctx, makeAgent, setPolicy } = await fixture()
+    const { agent } = await makeAgent('policy-removal')
+    expect((await presentation(ctx, agent)).names).toContain('read')
+
+    setPolicy({ basicTools: [] })
+    const after = await presentation(ctx, agent)
+    expect(after.names).not.toContain('read')
+    expect(after.names).toContain('activate_tools')
   })
 })
 
@@ -866,7 +862,7 @@ describe('per-agent declaration ownership', () => {
     const { ctx, makeAgent } = await fixture()
     const { agent: hostOwned } = await makeAgent('host-owned')
     const unregisterHostTools = ctx.systemPrompt.tools(context => ({
-      schemas: context.scope === hostOwned ? ctx.tools.schemas(hostOwned) : [],
+      schemas: context.scope === hostOwned ? ctx.tools.getAll(hostOwned) : [],
     }))
     await ctx.systemPrompt.assemble({ scope: hostOwned, agent: hostOwned })
     unregisterHostTools()
