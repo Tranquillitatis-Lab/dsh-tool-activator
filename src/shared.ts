@@ -27,4 +27,4 @@ export const DEFAULT_POLICY: ToolPolicy = {
 
 export const PACKAGE_NAME = 'dsh-tool-activator'
 export const CONFIG_ROW_ID = 'tool-activator'
-export const MINIMUM_CORE_VERSION = '0.2.0-rc.2'
+export const MINIMUM_CORE_VERSION = '0.2.3-alpha.3'

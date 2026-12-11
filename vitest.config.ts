@@ -17,6 +17,7 @@ export default defineConfig({
           name: 'client',
           environment: 'jsdom',
           include: ['src/client/**/*.test.{ts,tsx}'],
+          setupFiles: ['./vitest.client-setup.ts'],
           testTimeout: 10000,
           hookTimeout: 20000,
         },
