@@ -110,9 +110,9 @@ describe('selectToolSections', () => {
     const catalog = [entry('read', [tool('read', 'Read a file')]), entry('write', [tool('write', 'Write a file')])]
     const result = selectToolSections(source.sections, catalog, policy(), new Set(['read']))
 
-    expect(result.map(item => item.name)).toEqual(['identity', 'tool:read', 'unknown:safety', 'tools:sdk', 'other:plugin'])
+    expect(result.map(section => section.name)).toEqual(['identity', 'tool:read', 'unknown:safety', 'tools:sdk', 'other:plugin'])
     expect(result[2]).toBe(source.sections[3])
-    expect(source.sections.map(item => item.name)).toEqual(['identity', 'tool:read', 'tool:write', 'unknown:safety', 'tools:sdk', 'other:plugin'])
+    expect(source.sections.map(section => section.name)).toEqual(['identity', 'tool:read', 'tool:write', 'unknown:safety', 'tools:sdk', 'other:plugin'])
   })
 
   it('requires every mapped API, including all group members, for a documentation section', () => {

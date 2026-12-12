@@ -143,7 +143,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     return undefined
   })
   ctx.tools.register(tool)
-  provideToolActivatorRemote(ctx, policySnapshot, hiding)
+  provideToolActivatorRemote(ctx, policySnapshot)
   ctx.systemPrompt.variable('tool_activator_context', () => '')
   ctx.systemPrompt.context({
     name: ACTIVATION_CONTEXT_NAME,
@@ -154,7 +154,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     const assembly = await next()
     const policy = policySnapshot()
     if (!context.agent)
-      return next()
+      return assembly
     const agent = requireAgent(context.agent)
     if (context.scope !== agent)
       throw new Error('dsh-tool-activator requires the exact agent scope for prompt assembly')
@@ -224,12 +224,8 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     signal.throwIfAborted()
     requireAgent(agent)
     const policy = policySnapshot()
-    const registered = ctx.tools.get(ACTIVATOR_TOOL_NAME, agent)
-    if ((requiresApproval(agent, policy) && !record.approved)
-      || (registered !== undefined && registered !== tool)
-      || (registered === undefined && ctx.get('ptcRuntime') === undefined)) {
+    if ((requiresApproval(agent, policy) && !record.approved) || ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) !== tool)
       throw new Error('Tool activation is disabled or its configuration changed before the request could commit')
-    }
     return policy
   }
 
@@ -297,6 +293,8 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     const language = ctx.get('ptcRuntime')?.language
     if (language === 'typescript')
       return renderToolsSdk(schemas)
+    if (language === 'python')
+      return renderToolsSdkPy(schemas)
     throw new Error(`dsh-tool-activator cannot present the PTC SDK for language ${String(language)}`)
   }
 
@@ -323,8 +321,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     const signal = AbortSignal.any([exec.signal, lifetime.signal])
     signal.throwIfAborted()
     const initialPolicy = policySnapshot()
-    const registered = ctx.tools.get(ACTIVATOR_TOOL_NAME, agent)
-    if ((registered !== undefined && registered !== tool) || (registered === undefined && ctx.get('ptcRuntime') === undefined))
+    if (ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) !== tool)
       throw new Error('Tool activation is disabled by the current plugin configuration or scope')
     const record: ActivationExecution = { agent, identifiers: new Set(args.identifiers), approved: false }
     executions.set(exec.token, record)
@@ -406,11 +403,8 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
       const issued = executions.get(exec.token)
       const agent = requireAgent(exec.agent)
       const policy = policySnapshot()
-      const registered = ctx.tools.get(ACTIVATOR_TOOL_NAME, agent)
       if (!issued || issued.agent !== agent || exec.signal.aborted
-        || (requiresApproval(agent, policy) && !issued.approved)
-        || (registered !== undefined && registered !== tool)
-        || (registered === undefined && ctx.get('ptcRuntime') === undefined)) {
+        || (requiresApproval(agent, policy) && !issued.approved) || ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) !== tool) {
         return [{ type: 'text', text: 'Tool activation was not committed because the live scope, approval, or configuration changed. Retry after checking the current tool catalog.' }]
       }
       const activation = parseActivation(result.value)

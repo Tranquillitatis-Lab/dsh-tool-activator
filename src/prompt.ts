@@ -40,7 +40,7 @@ export function selectToolSections(sections: readonly AssembledSection[], catalo
 export function activationPrompt(assembly: PromptPresentation, catalog: readonly ToolCatalogItem[], policy: ToolPolicy, enabledNames: ReadonlySet<string>, skillInstructions: readonly string[] = []): string {
   const selectedSections = selectToolSections(assembly.sections, catalog, policy, enabledNames)
   const dependencies = sectionToolDependencies(catalog, policy)
-  const docs = selectedSections.filter(section => Object.hasOwn(dependencies, section.name))
+  const docs = selectedSections.filter(section => Object.hasOwn(dependencies, section.name) || section.name === 'tools:sdk')
   const parts: string[] = []
   parts.push(activatorSystemPrompt(enabledNames.has('skill')))
   const discovery = availableToolsPrompts(availableToolsForDiscovery(catalog, enabledNames))
@@ -57,8 +57,6 @@ export function activationPrompt(assembly: PromptPresentation, catalog: readonly
   const renderedDocs = renderPrompt({ ...assembly, sections: docs, tools: [], systemUpdates: () => [] })
   if (renderedDocs)
     parts.push(renderedDocs)
-  if (sdk)
-    parts.push(sdk)
   parts.push(...skillInstructions)
   return parts.join('\n\n')
 }
@@ -86,7 +84,7 @@ export function filterPromptAssembly(assembly: PromptPresentation, catalog: read
     sections: prepared.sections.filter(section => !Object.hasOwn(dependencies, section.name) && section.name !== 'tools:sdk'),
     variables: {
       ...assembly.variables,
-      tool_activator_context: activationPrompt(prepared, catalog, policy, enabledNames, skillInstructions, sdk),
+      tool_activator_context: activationPrompt(prepared, catalog, policy, enabledNames, skillInstructions),
     },
   }
 }
