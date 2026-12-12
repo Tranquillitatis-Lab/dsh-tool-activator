@@ -105,6 +105,37 @@ describe('createToolHiding', () => {
     expect(fake.restrictions).toHaveLength(0)
   })
 
+  // The catalog is read through the agent's masked scope, so an inactive tool is
+  // absent from the next read. Rebuilding the deny list from that read would
+  // unmask it for one step and hide it again on the step after — the flip this
+  // memory exists to stop.
+  it('keeps withholding a tool the masked catalog no longer lists', () => {
+    const fake = host()
+    const hiding = createToolHiding(fake.ctx)
+    const owner = agent(fake, 'owner')
+
+    hiding.sync(owner, catalog(['read', 'bash']), new Set(['read']))
+    const first = fake.restrictions[0]!
+    const result = hiding.sync(owner, catalog(['read']), new Set(['read']))
+
+    expect(result).toEqual({ deny: 1, total: 2, installed: true })
+    expect(fake.restrictions).toHaveLength(1)
+    expect(fake.restrictions[0]).toBe(first)
+    expect(first.deny).toEqual(['bash'])
+  })
+
+  it('forgets the remembered catalog with the agent', () => {
+    const fake = host()
+    const hiding = createToolHiding(fake.ctx)
+    const owner = agent(fake, 'owner')
+
+    hiding.sync(owner, catalog(['read', 'bash']), new Set(['read']))
+    hiding.forget(owner)
+    hiding.sync(owner, catalog(['read']), new Set(['read']))
+
+    expect(fake.restrictions).toHaveLength(0)
+  })
+
   it('keeps the mask of one agent off every other agent', () => {
     const fake = host()
     const hiding = createToolHiding(fake.ctx)
