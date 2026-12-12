@@ -374,25 +374,7 @@ describe('activationHistorySchema', () => {
     expect(activationHistorySchema.parse(input)).toEqual(input)
   })
 
-  it('validates a staged PTC checkpoint as a complete call-bound receipt rather than ordinary activation data', () => {
-    const activation = receipt()
-    const input = {
-      activatedToolIds: ['existing'],
-      activatedSkills: [],
-      pendingCalls: [],
-      pendingActivations: [{ callId: 'call:approved', parentCallId: 'run:root', activation }],
-    }
-
-    expect(activationHistorySchema.parse(input)).toEqual(input)
-    expect(activationHistorySchema.safeParse({ ...input, pendingActivations: [{ callId: 'call:approved', parentCallId: 'run:root', activation: { ...activation, version: 2 } }] }).success).toBe(false)
-    expect(activationHistorySchema.safeParse({ ...input, pendingActivations: [{ callId: 42, parentCallId: 'run:root', activation }] }).success).toBe(false)
-    expect(activationHistorySchema.safeParse({ ...input, pendingActivations: [{ callId: 'call:approved', activation }] }).success).toBe(false)
-    expect(activationHistorySchema.safeParse({ ...input, pendingActivations: [{ callId: 'call:approved', parentCallId: 'run:root', activation: envelope() }] }).success).toBe(false)
-    expect(activationHistorySchema.safeParse({ ...input, pendingActivations: [{ callId: 'call:approved', parentCallId: 'run:root', activation: { state: activation.state } }] }).success).toBe(false)
-  })
-
-  it('preserves full native request and one-shot approval state alongside nested PTC parent pairing in a JSON checkpoint', () => {
-    const activation = receipt()
+  it('preserves full native request and one-shot approval state in a JSON checkpoint', () => {
     const input = {
       activatedToolIds: ['existing'],
       activatedSkills: [{ id: 'skill:review', name: 'review', description: 'Review code', source: 'user', title: 'Code review', hasResources: true, provider: 'workspace', instructions: 'FINAL CONTENT' }],
@@ -400,7 +382,6 @@ describe('activationHistorySchema', () => {
       pendingRequests: [{ callId: 'native:pending', identifiers: ['files', 'review'] }],
       approvalRequests: [{ id: 'approval:pending', callId: 'native:pending' }],
       approvedCalls: ['call:approved'],
-      pendingActivations: [{ callId: 'call:approved', parentCallId: 'run:nested', activation }],
     }
 
     expect(activationHistorySchema.parse(JSON.parse(JSON.stringify(input)))).toEqual(input)
@@ -413,7 +394,6 @@ describe('activationHistorySchema', () => {
     { approvalRequests: [{ id: 42, callId: 'call:pending' }] },
     { approvalRequests: [{ id: 'approval:pending' }] },
     { approvedCalls: [42] },
-    { pendingActivations: [{ callId: 'call:approved', parentCallId: 42, activation: receipt() }] },
   ])('rejects malformed checkpoint provenance state %j', (changes) => {
     expect(activationHistorySchema.safeParse({ activatedToolIds: [], activatedSkills: [], pendingCalls: [], ...changes }).success).toBe(false)
   })

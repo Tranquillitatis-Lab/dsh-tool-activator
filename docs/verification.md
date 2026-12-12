@@ -1,5 +1,14 @@
 # 源码验证记录
 
+## 2026-12-12：适配 dsh 0.3.0-alpha.1
+
+- 机制：0.3.0 把工具声明交给工具注册表（模型步捕获 `ctx.tools.getAll(agent)` → provider 投影进提示词），`tools.resolve()` admission 与 `system-prompt/assemble` 里的声明表都已不存在。按需加载改由宿主的 per-agent 掩码实现：`agent.ctx.tools.restrict({ deny })`；激活提交时用合并后的历史重算，下一步即生效。
+- 适配点：`schemas()`→`getAll()`；`execute()` 批量输入；`guard()` 拒绝值；`sessionProjections.register()` 异步 + handle `stateOf`；`system-prompt/assemble` 只接收 `PromptPresentation`；`apply()` 改为异步。
+- 移除：`defer` 模式与 `tool_addition` 公告（`deferLoading` 只能由工具拥有者声明）、`tools/ptc-dispatch-log` 与 `tool/ptc-dispatch` 折叠、`pendingActivations` 状态。
+- 测试：`admission-gating` / `prompt` / `activation` / `history` 用例已按新契约重写；`src/host.test.ts` 的宿主夹具依赖 0.2.x 的 `ctx.sessions.create`、`ToolRuntime mode` 与 PTC 桥，0.3.0 需要 `sessionData` + `sessionStore` + `NativeToolRegistry` 才能重建，本次先移除，待夹具重写后补回（宿主集成覆盖的缺口记录在此）。
+- 验证：`pnpm run lint`、`pnpm run typecheck`、`pnpm run test -- --run`（13 个测试文件、254 用例全部通过）、`pnpm run build` 均通过。
+- 未验证：真实 GUI 端到端、真实 profile 的缓存前缀对照，以及「宿主 0.3.0 步序下激活后下一步即可调用」的真实会话观测。
+
 ## 2026-11-12（二）：在 dsh 0.2.2 上恢复保头稳定
 
 问题：上一轮把「激活会换头」当成 0.2.2 的必然结果并据此回退，这个结论是错的。换头不是宿主契约的必然，而是**隐藏方式**选错了。

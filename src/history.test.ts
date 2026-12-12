@@ -2,7 +2,7 @@ import type { ContentBlock } from '@deepseek-ai/dsh-llm'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ActivatedSkillInfo, ActivationEnvelope, ActivationHistory, ActivationReceipt } from './types'
-import { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { MessageId, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import { ApprovalRequestId } from '@deepseek-ai/dsh-user-approval/types'
 import { describe, expect, it } from 'vitest'
@@ -78,24 +78,6 @@ function resultEvent(callId: string, content: ContentBlock[], options: { isError
   }
 }
 
-function ptcEvent(content: ContentBlock[], options: { name?: string, isError?: boolean, parentCallId?: string, subCallId?: string, rootCallId?: string, arguments?: unknown } = {}): SessionEvent<'tool/ptc-dispatch'> {
-  const parentCallId = options.parentCallId ?? 'run:root'
-  return {
-    type: 'tool/ptc-dispatch',
-    seq: SessionSeq(2),
-    time: 1002,
-    data: {
-      rootCallId: ToolCallId(options.rootCallId ?? 'run:root'),
-      parentCallId: ToolCallId(parentCallId),
-      subCallId: ToolCallId(options.subCallId ?? `${parentCallId}:ptc:1`),
-      name: options.name ?? 'activate_tools',
-      arguments: Object.hasOwn(options, 'arguments') ? options.arguments : { identifiers: ['files'], reason: 'Read files' },
-      content,
-      isError: options.isError ?? false,
-    },
-  }
-}
-
 function approvalAsked(id: string, callId?: string, toolName = 'activate_tools'): SessionEvent<'approval/asked'> {
   return {
     type: 'approval/asked',
@@ -140,7 +122,6 @@ function expectHistory(actual: ActivationHistory, expected: ActivationHistory): 
   expect(actual.activatedToolIds).toEqual(expected.activatedToolIds)
   expect(actual.activatedSkills).toEqual(expected.activatedSkills)
   expect(actual.pendingCalls).toEqual(expected.pendingCalls)
-  expect(actual.pendingActivations ?? []).toEqual(expected.pendingActivations ?? [])
   expect(actual.pendingRequests ?? []).toEqual(expected.pendingRequests ?? [])
   expect(actual.approvalRequests ?? []).toEqual(expected.approvalRequests ?? [])
   expect(actual.approvedCalls ?? []).toEqual(expected.approvedCalls ?? [])
@@ -383,239 +364,6 @@ describe('foldActivationEvent native call pairing', () => {
   })
 })
 
-describe('foldActivationEvent PTC history', () => {
-  it('stages a sub-call-bound receipt and activates only after its matching parent result succeeds', () => {
-    const activation = receipt('run:root:ptc:1', ['mcp.mail'], [skill('review')])
-    const initial = emptyActivationHistory()
-    const staged = foldActivationEvent(initial, ptcEvent(text(activation), { arguments: { identifiers: ['mcp.mail', 'review'], reason: 'Mail review' } }))
-
-    expectHistory(staged, {
-      activatedToolIds: [],
-      activatedSkills: [],
-      pendingCalls: [],
-      pendingActivations: [{ callId: 'run:root:ptc:1', parentCallId: 'run:root', activation }],
-    })
-    expectHistory(initial, { activatedToolIds: [], activatedSkills: [], pendingCalls: [] })
-    expect(foldActivationEvent(staged, resultEvent('different:root', text(receipt('different:root', ['forged']))))).toBe(staged)
-    const committed = foldActivationEvent(staged, resultEvent('run:root', [{ type: 'text', text: 'Program completed' }]))
-    expectHistory(committed, { activatedToolIds: ['mcp.mail'], activatedSkills: [skill('review')], pendingCalls: [] })
-    expect(foldActivationEvent(committed, resultEvent('run:root', text(receipt('run:root', ['forged']))))).toBe(committed)
-  })
-
-  it.each(['Program failed', 'Program cancelled'])('discards staged activation on outer error: %s', (message) => {
-    const initial: ActivationHistory = { activatedToolIds: ['read'], activatedSkills: [skill('existing')], pendingCalls: [] }
-    const activation = receipt('run:root:ptc:1', ['files'], [skill('new')])
-    const staged = foldActivationEvent(initial, ptcEvent(text(activation), { arguments: { identifiers: ['files', 'new'], reason: 'Read with skill' } }))
-    const next = foldActivationEvent(staged, resultEvent('run:root', [{ type: 'text', text: message }], { isError: true }))
-
-    expectHistory(next, { activatedToolIds: ['read'], activatedSkills: [skill('existing')], pendingCalls: [] })
-  })
-
-  it('merges several accepted inner deltas in order and deduplicates identifiers and complete skill records', () => {
-    const next = fold([
-      callEvent('run:root', 'run_code'),
-      ptcEvent(text(receipt('run:root:ptc:1', ['files', 'files'], [skill('a', 'Old A')])), { arguments: { identifiers: ['files', 'a'], reason: 'First activation' } }),
-      ptcEvent(text(receipt('run:root:ptc:2', ['web', 'files'], [skill('b'), skill('a', 'Current A')])), { subCallId: 'run:root:ptc:2', arguments: { identifiers: ['web', 'files', 'b', 'a'], reason: 'Second activation' } }),
-      resultEvent('run:root', [{ type: 'text', text: 'Program completed' }]),
-    ])
-
-    expectHistory(next, { activatedToolIds: ['files', 'web'], activatedSkills: [skill('b'), skill('a', 'Current A')], pendingCalls: [] })
-  })
-
-  it('settles only the exact parent while preserving stages belonging to a different parent', () => {
-    const first = receipt('run:first:ptc:1', ['files'])
-    const second = receipt('run:second:ptc:1', ['web'])
-    const staged = fold([
-      ptcEvent(text(first), { parentCallId: 'run:first' }),
-      ptcEvent(text(second), { parentCallId: 'run:second', arguments: { identifiers: ['web'], reason: 'Browse' } }),
-    ])
-    const next = foldActivationEvent(staged, resultEvent('run:second', [{ type: 'text', text: 'Program completed' }]))
-
-    expectHistory(next, { activatedToolIds: ['web'], activatedSkills: [], pendingCalls: [], pendingActivations: [{ callId: 'run:first:ptc:1', parentCallId: 'run:first', activation: first }] })
-    expectHistory(foldActivationEvent(next, resultEvent('run:first', [], { isError: true })), { activatedToolIds: ['web'], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('ignores another tool, ordinary envelopes, failed executions, unsuccessful receipts, and malformed receipt content', () => {
-    const initial = emptyActivationHistory()
-    const activation = receipt('run:root:ptc:1')
-    const cases = [
-      ptcEvent(text(activation), { name: 'read' }),
-      ptcEvent(text(envelope(['files']))),
-      ptcEvent(text(activation), { isError: true }),
-      ptcEvent(text({ ...activation, success: false })),
-      ptcEvent([{ type: 'text', text: 'Successfully activated tools: files.' }]),
-      ptcEvent(text({ ...activation, version: 2 })),
-      ptcEvent(text({ ...activation, authorized: false })),
-    ]
-
-    for (const event of cases)
-      expect(foldActivationEvent(initial, event)).toBe(initial)
-  })
-
-  it.each([
-    undefined,
-    null,
-    [],
-    {},
-    { identifiers: ['files'] },
-    { identifiers: ['files'], reason: 42 },
-    { identifiers: 'files', reason: 'Read' },
-    { identifiers: ['files', 42], reason: 'Read' },
-    '{broken json',
-  ])('does not stage a receipt from malformed PTC arguments %j', (argumentsValue) => {
-    const initial = emptyActivationHistory()
-
-    expect(foldActivationEvent(initial, ptcEvent(text(receipt('run:root:ptc:1')), { arguments: argumentsValue }))).toBe(initial)
-  })
-
-  it('accepts complete JSON string PTC arguments without manufacturing tool names', () => {
-    const next = fold([
-      ptcEvent(text(receipt('run:root:ptc:1')), { arguments: '{"identifiers":["files"],"reason":"Read files"}' }),
-      resultEvent('run:root', []),
-    ])
-
-    expectHistory(next, { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('binds the receipt to the actual sub-call rather than its root, parent, or another sub-call', () => {
-    const initial = emptyActivationHistory()
-
-    for (const callId of ['run:root', 'run:parent', 'run:root:ptc:other'])
-      expect(foldActivationEvent(initial, ptcEvent(text(receipt(callId))))).toBe(initial)
-  })
-
-  it('rejects a whole PTC delta when a tool or skill was not requested even if its declaration contains it', () => {
-    const initial = emptyActivationHistory()
-
-    expect(foldActivationEvent(initial, ptcEvent(text(receipt('run:root:ptc:1', ['files', 'unrequested']))))).toBe(initial)
-    expect(foldActivationEvent(initial, ptcEvent(text(receipt('run:root:ptc:1', ['files'], [skill('unrequested')]))))).toBe(initial)
-  })
-
-  it('requires same-session approval for an approval-required sub-call before staging and still waits for parent acceptance', () => {
-    const activation = receipt('run:root:ptc:1', ['files'], [], true)
-    const initial = emptyActivationHistory()
-    expect(foldActivationEvent(initial, ptcEvent(text(activation)))).toBe(initial)
-    const approved = fold([approvalAsked('approval:ptc', 'run:root:ptc:1'), approvalDecided('approval:ptc')])
-    const staged = foldActivationEvent(approved, ptcEvent(text(activation)))
-
-    expect(staged.activatedToolIds).toEqual([])
-    expect(staged.pendingActivations).toEqual([{ callId: 'run:root:ptc:1', parentCallId: 'run:root', activation }])
-    expectHistory(fold([resultEvent('run:root', []), turnEnd()], staged), { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
-    expectHistory(fold([resultEvent('run:root', [], { isError: true }), turnEnd()], staged), { activatedToolIds: [], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('does not substitute approval for the root or another sub-call for the actual receipt call', () => {
-    const activation = receipt('run:root:ptc:1', ['files'], [], true)
-    const next = fold([
-      approvalAsked('approval:root', 'run:root'),
-      approvalDecided('approval:root'),
-      approvalAsked('approval:other', 'run:root:ptc:other'),
-      approvalDecided('approval:other'),
-      ptcEvent(text(activation)),
-      resultEvent('run:root', []),
-      turnEnd(),
-    ])
-
-    expectHistory(next, { activatedToolIds: [], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('clears every native request, PTC stage, pending ask, and one-shot grant at turn end without clearing committed state', () => {
-    const initial: ActivationHistory = { activatedToolIds: ['read'], activatedSkills: [skill('existing')], pendingCalls: [] }
-    const staged = fold([
-      requestedCall('native:pending', ['web']),
-      approvalAsked('approval:unanswered', 'native:pending'),
-      approvalAsked('approval:granted', 'call:granted'),
-      approvalDecided('approval:granted'),
-      ptcEvent(text(receipt('run:root:ptc:1'))),
-    ], initial)
-    const next = foldActivationEvent(staged, turnEnd())
-
-    expectHistory(next, { activatedToolIds: ['read'], activatedSkills: [skill('existing')], pendingCalls: [] })
-    expect(foldActivationEvent(next, resultEvent('run:root', text(receipt('run:root', ['forged']))))).toBe(next)
-    expect(foldActivationEvent(next, resultEvent('native:pending', text(receipt('native:pending', ['web']))))).toBe(next)
-    expect(foldActivationEvent(next, approvalDecided('approval:unanswered'))).toBe(next)
-  })
-
-  it('resumes staged PTC receipt state from a validated checkpoint without committing before parent success', () => {
-    const activation = receipt('run:root:ptc:1', ['mcp.mail'], [skill('review')])
-    const prefix = [ptcEvent(text(activation), { arguments: { identifiers: ['mcp.mail', 'review'], reason: 'Mail review' } })]
-    const checkpoint = activationHistorySchema.parse(JSON.parse(JSON.stringify(fold(prefix))))
-
-    expectHistory(checkpoint, { activatedToolIds: [], activatedSkills: [], pendingCalls: [], pendingActivations: [{ callId: 'run:root:ptc:1', parentCallId: 'run:root', activation }] })
-    const settled = resultEvent('run:root', [{ type: 'text', text: 'Program completed' }])
-    expectHistory(fold([settled], checkpoint), { activatedToolIds: ['mcp.mail'], activatedSkills: [skill('review')], pendingCalls: [] })
-    expect(fold([settled], checkpoint)).toEqual(fold([...prefix, settled]))
-  })
-})
-
-describe('foldActivationEvent nested PTC acceptance', () => {
-  it('bubbles a receipt through two successful dispatch parents before committing only at the native root result', () => {
-    const activation = receipt('run:leaf:activate', ['files'])
-    const leaf = fold([ptcEvent(text(activation), { parentCallId: 'run:leaf', subCallId: 'run:leaf:activate' })])
-    expectHistory(leaf, { activatedToolIds: [], activatedSkills: [], pendingCalls: [], pendingActivations: [{ callId: 'run:leaf:activate', parentCallId: 'run:leaf', activation }] })
-    expect(foldActivationEvent(leaf, resultEvent('run:root', []))).toBe(leaf)
-    const middle = foldActivationEvent(leaf, ptcEvent([], { name: 'run_code', parentCallId: 'run:middle', subCallId: 'run:leaf', arguments: { code: 'leaf program' } }))
-    expectHistory(middle, { activatedToolIds: [], activatedSkills: [], pendingCalls: [], pendingActivations: [{ callId: 'run:leaf:activate', parentCallId: 'run:middle', activation }] })
-    const root = foldActivationEvent(middle, ptcEvent([], { name: 'run_code', parentCallId: 'run:root', subCallId: 'run:middle', arguments: { code: 'middle program' } }))
-    expectHistory(root, { activatedToolIds: [], activatedSkills: [], pendingCalls: [], pendingActivations: [{ callId: 'run:leaf:activate', parentCallId: 'run:root', activation }] })
-
-    expectHistory(fold([resultEvent('run:root', [])], root), { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('discards a leaf delta when any intermediate program fails even if the final root succeeds', () => {
-    const next = fold([
-      ptcEvent(text(receipt('run:leaf:activate')), { parentCallId: 'run:leaf', subCallId: 'run:leaf:activate' }),
-      ptcEvent([], { name: 'run_code', parentCallId: 'run:middle', subCallId: 'run:leaf', isError: true }),
-      ptcEvent([], { name: 'run_code', parentCallId: 'run:root', subCallId: 'run:middle' }),
-      resultEvent('run:root', []),
-    ])
-
-    expectHistory(next, { activatedToolIds: [], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('discards bubbled deltas when the native root is cancelled', () => {
-    const next = fold([
-      ptcEvent(text(receipt('run:leaf:activate')), { parentCallId: 'run:leaf', subCallId: 'run:leaf:activate' }),
-      ptcEvent([], { name: 'run_code', parentCallId: 'run:root', subCallId: 'run:leaf' }),
-      resultEvent('run:root', [{ type: 'text', text: 'Cancelled' }], { isError: true }),
-    ])
-
-    expectHistory(next, { activatedToolIds: [], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('does not let an unrelated dispatch parent move or settle a different nested receipt', () => {
-    const activation = receipt('run:leaf:activate')
-    const staged = fold([ptcEvent(text(activation), { parentCallId: 'run:leaf', subCallId: 'run:leaf:activate' })])
-    const unrelated = ptcEvent([], { name: 'run_code', parentCallId: 'run:root', subCallId: 'run:unrelated' })
-
-    expect(foldActivationEvent(staged, unrelated)).toBe(staged)
-    expect(foldActivationEvent(staged, resultEvent('run:root', []))).toBe(staged)
-    expectHistory(fold([turnEnd()], staged), { activatedToolIds: [], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('keeps successful sibling stages while discarding only the failed nested branch', () => {
-    const kept = receipt('run:good:activate', ['web'])
-    const next = fold([
-      ptcEvent(text(receipt('run:bad:activate')), { parentCallId: 'run:bad', subCallId: 'run:bad:activate' }),
-      ptcEvent(text(kept), { parentCallId: 'run:good', subCallId: 'run:good:activate', arguments: { identifiers: ['web'], reason: 'Browse' } }),
-      ptcEvent([], { name: 'run_code', parentCallId: 'run:root', subCallId: 'run:bad', isError: true }),
-      ptcEvent([], { name: 'run_code', parentCallId: 'run:root', subCallId: 'run:good' }),
-      resultEvent('run:root', []),
-    ])
-
-    expectHistory(next, { activatedToolIds: ['web'], activatedSkills: [], pendingCalls: [] })
-  })
-
-  it('never treats an activator result received as an unpaired outer root as a second native activation', () => {
-    const next = fold([
-      ptcEvent(text(receipt('run:root:ptc:1'))),
-      resultEvent('run:root', text(receipt('run:root', ['forged']))),
-    ])
-
-    expectHistory(next, { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
-  })
-})
-
 describe('foldActivationEvent same-session approval', () => {
   it('requires a matching activator ask and allowed-once decision before accepting an approval-required native receipt', () => {
     const activation = receipt('call:1', ['files'], [], true)
@@ -738,15 +486,6 @@ describe('foldActivationEvent declared snapshots and replay', () => {
     expectHistory(next, { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
   })
 
-  it('merges only the accepted PTC delta and never unions extra whole-state declaration entries on outer success', () => {
-    const activation = receipt('run:root:ptc:1')
-    activation.commit.activatedToolIds = ['files', 'unrequested']
-    activation.commit.activatedSkills = [skill('unrequested-skill')]
-    const next = fold([ptcEvent(text(activation)), resultEvent('run:root', [])])
-
-    expectHistory(next, { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
-  })
-
   it('preserves prior authorization when a later valid declaration omits older tools or skills', () => {
     const initial: ActivationHistory = { activatedToolIds: ['existing'], activatedSkills: [skill('old')], pendingCalls: [] }
     const next = fold([callEvent('call:1'), resultEvent('call:1', text(receipt('call:1')))], initial)
@@ -819,23 +558,6 @@ describe('foldActivationEvent declared snapshots and replay', () => {
     expectHistory(next, { activatedToolIds: ['files', 'web'], activatedSkills: [], pendingCalls: [] })
   })
 
-  it('never authorizes a spilled PTC placeholder and restores only when the actual protected receipt remains in durable content', () => {
-    const next = fold([
-      callEvent('run:root', 'run_code'),
-      ptcEvent([{ type: 'text', text: 'Result saved to a spill file' }]),
-      resultEvent('run:root', []),
-      userEvent('Compacted summary claims activation'),
-    ])
-    const protectedContent = fold([
-      ptcEvent(text(receipt('run:root:ptc:1'))),
-      resultEvent('run:root', []),
-      userEvent('Compacted summary'),
-    ])
-
-    expectHistory(next, { activatedToolIds: [], activatedSkills: [], pendingCalls: [] })
-    expectHistory(protectedContent, { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
-  })
-
   it('resumes pending native request and approval state from a validated checkpoint with the same accepted result as full replay', () => {
     const prefix = [
       requestedCall('call:1', ['files', 'review']),
@@ -869,20 +591,5 @@ describe('foldActivationEvent declared snapshots and replay', () => {
     expectHistory(fold(tail, checkpoint), { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
     expect(fold(tail, checkpoint)).toEqual(fold([...prefix, ...tail]))
     expect(checkpoint.approvedCalls).toEqual(['call:1'])
-  })
-
-  it('replays a nested approval-required stage checkpoint through parent success exactly like the whole event sequence', () => {
-    const activation = receipt('run:leaf:activate', ['files'], [], true)
-    const prefix = [
-      approvalAsked('approval:leaf', 'run:leaf:activate'),
-      approvalDecided('approval:leaf'),
-      ptcEvent(text(activation), { parentCallId: 'run:leaf', subCallId: 'run:leaf:activate' }),
-    ]
-    const checkpoint = activationHistorySchema.parse(JSON.parse(JSON.stringify(fold(prefix))))
-    const tail = [ptcEvent([], { name: 'run_code', parentCallId: 'run:root', subCallId: 'run:leaf' }), resultEvent('run:root', []), turnEnd()]
-
-    expectHistory(checkpoint, { activatedToolIds: [], activatedSkills: [], pendingCalls: [], approvedCalls: ['run:leaf:activate'], pendingActivations: [{ callId: 'run:leaf:activate', parentCallId: 'run:leaf', activation }] })
-    expectHistory(fold(tail, checkpoint), { activatedToolIds: ['files'], activatedSkills: [], pendingCalls: [] })
-    expect(fold(tail, checkpoint)).toEqual(fold([...prefix, ...tail]))
   })
 })

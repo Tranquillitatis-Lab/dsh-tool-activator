@@ -50,7 +50,6 @@ export const activationHistorySchema = z.object({
   activatedToolIds: z.array(z.string()),
   activatedSkills: z.array(activatedSkillSchema),
   pendingCalls: z.array(z.string()),
-  pendingActivations: z.array(z.object({ callId: z.string(), parentCallId: z.string(), activation: activationReceiptSchema })).optional(),
   pendingRequests: z.array(z.object({ callId: z.string(), identifiers: z.array(z.string()) })).optional(),
   approvalRequests: z.array(z.object({ id: z.string(), callId: z.string() })).optional(),
   approvedCalls: z.array(z.string()).optional(),

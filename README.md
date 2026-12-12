@@ -13,7 +13,7 @@
 为 DeepSeek Harness (DSH) 减少初始工具上下文：默认仅展示基础工具，其余工具通过 `activate_tools` 按需加载。
 </div>
 
-* **系统要求**：DSH $\ge$ `0.2.0-rc.2`；Node.js $\ge$ `22.19.0`。
+* **系统要求**：DSH $\ge$ `0.3.0-alpha.1`；Node.js $\ge$ `22.19.0`。
 
 ---
 

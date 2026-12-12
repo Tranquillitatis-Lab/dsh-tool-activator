@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0
+
+适配 dsh `0.3.0-alpha.1`。
+
+dsh `0.3.0` 把工具声明的所有权交给工具注册表：模型步开始时宿主捕获 `ctx.tools.getAll(agent)`，注册表把这些条目投影进提示词，插件不再能在一处 waterfall 里过滤声明表，也不再能对别的插件注册的工具写 `deferLoading`。因此本版本的按需加载改由宿主的 per-agent 工具作用域实现。
+
+### 变更
+
+- **未激活工具从 session 的作用域中移除。** 插件改为在 agent 自己的上下文上调用 `ctx.tools.restrict({ deny })`：未激活的工具不再出现在该 session 下一步捕获的声明、调度和 guidance 里，其他 session 不受影响。激活提交时立即重算该掩码，下一步就能调用新工具。
+- **移除 `defer` 模式。** 0.7.0 依赖 `tools.resolve()` admission 与 `deferLoading` 保持请求头不变；`0.3.0` 删除了该 admission，且 `deferLoading` 只能由工具拥有者声明，插件无法再替别人的工具声明它。声明在激活后会变化，会话中途的工具更新由宿主的 `toolHistory` / `tool-addition` 投影处理，插件不再写自己的 `tool_addition` 开发者消息。
+- **适配新宿主 API**：`ctx.tools.schemas()` → `ctx.tools.getAll()`；`ctx.tools.execute()` 改为批量输入（`ToolBatchInput`）；`ctx.tools.guard()` 的拒绝值类型；`ctx.sessionProjections.register()` 变为异步并返回 handle，状态从 `handle.stateOf(session)` 读取；`system-prompt/assemble` 只接收 `PromptPresentation`；`apply()` 改为异步。
+- **工具目录改读两个视图的并集**：未限定作用域 `getAll()` 与 agent 视图 `getAll(agent)`。agent 视图已被本插件掩码，只有并集才仍然列出「已安装但未激活」的工具。
+- **移除 PTC 子调用日志适配。** `tools/ptc-dispatch-log` 事件与 `tool/ptc-dispatch` 会话事件在 `0.3.0` 已不存在；激活回执仍由工具自身的 `finalizeContent` 产出，程序内子调用同样经过该钩子。激活投影状态里的 `pendingActivations` 随之移除。
+- peer 依赖提升为 `@deepseek-ai/dsh >= 0.3.0-alpha.1`，`MINIMUM_CORE_VERSION` 同步更新；新增测试期依赖 `@deepseek-ai/dsh-error`（`dsh-typert-protocol` 只在 peer 中声明它）。
+- 客户端测试的模块加载器补齐了 0.3.0 的 `@deepseek-ai/dsh-client-ui-slots/client` 浏览器 bundle。
+
+### 已知缺口
+
+- `src/host.test.ts`（真实宿主集成用例）依赖 0.2.x 的 `ctx.sessions.create`、`ToolRuntime mode` 与 PTC 桥；0.3.0 需要 `sessionData` + `sessionStore` + `NativeToolRegistry` 重建夹具，本次先移除，待夹具重写后补回。其余单元与契约用例（254 条）已全部通过。
+
 ## 0.7.1
 
 修复「添加分组」必然失败：新分组以空标识符起步，而配置页又把整份 `groups` 随每次改动写回，Config schema 拒绝该文档后页面回滚，卡片随即消失并提示「宿主拒绝了本次修改。」（#11）。

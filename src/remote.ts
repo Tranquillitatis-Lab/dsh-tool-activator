@@ -24,13 +24,23 @@ export class ToolActivatorRemote {
    */
   private schemas(): ToolSchema[] {
     const byName = new Map<string, ToolSchema>()
-    for (const schema of this.ctx.tools.schemas())
+    for (const schema of this.entries(undefined))
       byName.set(schema.name, schema)
     for (const agent of this.agents()) {
-      for (const schema of this.ctx.tools.schemas(agent))
+      for (const schema of this.entries(agent))
         byName.set(schema.name, schema)
     }
     return [...byName.values()]
+  }
+
+  /** One scope's entries; a view without a selected root offers none. */
+  private entries(scope: Agent | undefined): readonly ToolSchema[] {
+    try {
+      return scope === undefined ? this.ctx.tools.getAll() : this.ctx.tools.getAll(scope)
+    }
+    catch {
+      return []
+    }
   }
 
   private agents(): Agent[] {

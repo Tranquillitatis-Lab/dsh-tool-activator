@@ -14,7 +14,7 @@ import { CONFIGURATION_KEY, CONFIGURATION_REGISTRANT, CONFIGURATION_SLOT, STYLE_
 import * as plugin from './index'
 import { ownedStyleTag } from './styles'
 
-const modules: Readonly<Record<string, unknown>> = {
+const modules: Record<string, unknown> = {
   'react': React,
   'react-dom': ReactDom,
   'react-dom/client': ReactDomClient,
@@ -29,16 +29,23 @@ beforeAll(async () => {
   Object.defineProperty(window, '__ModuleLoader__', {
     configurable: true,
     value: {
-      load(definition: { factory: (require: (id: string) => unknown) => unknown }): void {
+      load(definition: { id: string, factory: (require: (id: string) => unknown) => unknown }): void {
         const loaded = definition.factory((id) => {
           if (!(id in modules))
             throw new Error(`Unexpected browser module dependency: ${id}`)
           return modules[id]
         }) as typeof RendererModule
-        SlotRegistry = loaded.SlotRegistry
+        if (typeof loaded.SlotRegistry === 'function')
+          modules[definition.id] = loaded
+        modules[`${definition.id}/client`] = loaded
+        if (typeof loaded.SlotRegistry === 'function')
+          SlotRegistry = loaded.SlotRegistry
       },
     },
   })
+  // The slot core is a browser bundle as well: it registers through the loader, so
+  // it can only be imported once the loader exists.
+  await import('@deepseek-ai/dsh-client-ui-slots/client')
   await import('@deepseek-ai/dsh-client-ui-renderer/client')
 })
 

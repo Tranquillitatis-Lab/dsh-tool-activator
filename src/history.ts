@@ -82,48 +82,26 @@ export function foldActivationEvent(state: ActivationHistory, event: SessionEven
 
   if (event.type === 'tool/result') {
     const { message } = event.data
-    const pending = (state.pendingActivations ?? []).filter(item => item.parentCallId === message.toolCallId)
     const request = (state.pendingRequests ?? []).find(item => item.callId === message.toolCallId)
-    if (!request && pending.length === 0)
+    if (!request)
       return state
-    let next: ActivationHistory = {
+    const next: ActivationHistory = {
       ...state,
       pendingCalls: state.pendingCalls.filter(id => id !== message.toolCallId),
       ...(state.pendingRequests ? { pendingRequests: state.pendingRequests.filter(item => item.callId !== message.toolCallId) } : {}),
-      ...(state.pendingActivations ? { pendingActivations: state.pendingActivations.filter(item => item.parentCallId !== message.toolCallId) } : {}),
       ...(state.approvedCalls ? { approvedCalls: state.approvedCalls.filter(id => id !== message.toolCallId) } : {}),
     }
     if (message.isError)
       return next
-    for (const item of pending)
-      next = mergeActivation(next, item.activation)
-    if (request) {
-      const receipt = receiptFromContent(message.content)
-      if (receipt && validReceipt(state, receipt, message.toolCallId, request.identifiers))
-        next = mergeActivation(next, receipt)
-    }
-    return next
-  }
-
-  if (event.type === 'tool/ptc-dispatch') {
-    const pending = (state.pendingActivations ?? []).filter(item => item.parentCallId === event.data.subCallId)
-    const remaining = (state.pendingActivations ?? []).filter(item => item.parentCallId !== event.data.subCallId)
-    if (event.data.isError)
-      return pending.length === 0 ? state : { ...state, pendingActivations: remaining }
-    const staged = pending.map(item => ({ ...item, parentCallId: event.data.parentCallId }))
-    if (event.data.name === ACTIVATOR_TOOL_NAME) {
-      const receipt = receiptFromContent(event.data.content)
-      const identifiers = parseRequest(event.data.arguments)
-      if (receipt && identifiers && validReceipt(state, receipt, event.data.subCallId, identifiers))
-        staged.push({ callId: event.data.subCallId, parentCallId: event.data.parentCallId, activation: receipt })
-    }
-    return staged.length === 0 ? state : { ...state, pendingActivations: [...remaining, ...staged] }
+    const receipt = receiptFromContent(message.content)
+    return receipt && validReceipt(state, receipt, message.toolCallId, request.identifiers)
+      ? mergeActivation(next, receipt)
+      : next
   }
 
   if (event.type === 'turn/end') {
     const hasPending = state.pendingCalls.length > 0
       || (state.pendingRequests?.length ?? 0) > 0
-      || (state.pendingActivations?.length ?? 0) > 0
       || (state.approvalRequests?.length ?? 0) > 0
       || (state.approvedCalls?.length ?? 0) > 0
     if (hasPending) {
@@ -131,7 +109,6 @@ export function foldActivationEvent(state: ActivationHistory, event: SessionEven
         ...state,
         pendingCalls: [],
         ...(state.pendingRequests ? { pendingRequests: [] } : {}),
-        ...(state.pendingActivations ? { pendingActivations: [] } : {}),
         ...(state.approvalRequests ? { approvalRequests: [] } : {}),
         ...(state.approvedCalls ? { approvedCalls: [] } : {}),
       }
