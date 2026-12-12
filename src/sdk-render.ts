@@ -21,29 +21,24 @@ export type RenderToolsSdk = (schemas: ToolSdkSchema[]) => string
 
 export interface ToolSdkRenderers {
   renderToolsSdk: RenderToolsSdk
-  renderToolsSdkPy: RenderToolsSdk
 }
 
 interface CandidateModule {
   renderToolsSdk?: unknown
-  renderToolsSdkPy?: unknown
 }
 
 function pick(module: CandidateModule | undefined): ToolSdkRenderers | undefined {
   if (!module)
     return undefined
-  const { renderToolsSdk, renderToolsSdkPy } = module
-  if (typeof renderToolsSdk !== 'function' || typeof renderToolsSdkPy !== 'function')
+  const { renderToolsSdk } = module
+  if (typeof renderToolsSdk !== 'function')
     return undefined
-  return {
-    renderToolsSdk: renderToolsSdk as RenderToolsSdk,
-    renderToolsSdkPy: renderToolsSdkPy as RenderToolsSdk,
-  }
+  return { renderToolsSdk: renderToolsSdk as RenderToolsSdk }
 }
 
 // Kept out of the literal form so the bundler leaves it alone: the package
 // only exists in newer hosts, and hosts without it must not fail the build.
-const EXECUTOR_SPECIFIER = '@deepseek-ai/dsh-tool-executor-ptc'
+const EXECUTOR_SPECIFIER = '@deepseek-ai/dsh-tool-registry-ptc'
 
 let renderers: ToolSdkRenderers | undefined
 
@@ -61,10 +56,10 @@ export async function loadToolSdkRenderers(): Promise<ToolSdkRenderers> {
     renderers = tools
     return renderers
   }
-  const executor = pick(await import(/* @vite-ignore */ EXECUTOR_SPECIFIER).catch(() => undefined) as unknown as CandidateModule)
-  if (executor) {
-    renderers = executor
+  const registry = pick(await import(/* @vite-ignore */ EXECUTOR_SPECIFIER).catch(() => undefined) as unknown as CandidateModule)
+  if (registry) {
+    renderers = registry
     return renderers
   }
-  throw new Error('dsh-tool-activator cannot find the PTC SDK renderer in @deepseek-ai/dsh-tools or @deepseek-ai/dsh-tool-executor-ptc')
+  throw new Error('dsh-tool-activator cannot find the PTC SDK renderer in @deepseek-ai/dsh-tools or @deepseek-ai/dsh-tool-registry-ptc')
 }

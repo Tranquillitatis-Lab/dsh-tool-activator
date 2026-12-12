@@ -19,10 +19,10 @@
 
 | 组件 | 核对版本/来源 | 许可副本与说明 |
 | --- | --- | --- |
-| DeepSeek Harness 公开工具接口 | `@deepseek-ai/dsh-tools` 0.2.0-rc.2 | Copyright (c) 2026 DeepSeek；[MIT 原文](<licenses/DeepSeek-MIT.txt>)。这里只使用公开接口与 standalone SDK renderer，不复制或改动核心 routing/approval/sandbox 实现 |
-| `@deepseek-ai/schemastery` | 3.18.4 | Copyright (c) 2021-present Shigma；[MIT 原文](<licenses/Schemastery-MIT.txt>) |
-| `@deepseek-ai/cosmokit` | 1.8.5 | Copyright (c) 2021-present Shigma；与 schemastery 相同的 MIT 条款，见[MIT 原文](<licenses/Schemastery-MIT.txt>)。仅用于 schemastery 公开类型中 `Dict` / `Volatile` 的可移植引用 |
-| `zod` | 4.4.3 | Copyright (c) 2025 Colin McDonnell；[MIT 原文](<licenses/Zod-MIT.txt>) |
+| DeepSeek Harness 公开工具接口 | `@deepseek-ai/dsh-tools` 0.2.3-alpha.3 | Copyright (c) 2026 DeepSeek；[MIT 原文](<licenses/DeepSeek-MIT.txt>)。这里只使用公开接口与 standalone SDK renderer，不复制或改动核心 routing/approval/sandbox 实现 |
+| `@deepseek-ai/schemastery` | 3.20.0-alpha.2 | Copyright (c) 2021-present Shigma；[MIT 原文](<licenses/Schemastery-MIT.txt>) |
+| `@deepseek-ai/cosmokit` | 1.10.0-alpha.2 | Copyright (c) 2021-present Shigma；与 schemastery 相同的 MIT 条款，见[MIT 原文](<licenses/Schemastery-MIT.txt>)。仅用于 schemastery 公开类型中 `Dict` / `Volatile` 的可移植引用 |
+| `zod` | 4.6.6 | Copyright (c) 2025 Colin McDonnell；[MIT 原文](<licenses/Zod-MIT.txt>) |
 
 其它开发/运行依赖以[包声明](<package.json>)和[依赖锁](<pnpm-lock.yaml>)为准；仅使用接口不等于其独立许可已被本项目替换。没有执行 Build，尚不能断言最终 bundle 具体包含哪些第三方代码。对最终产物、直接与传递依赖的完整版权/许可 inventory，仍需在准备发行时单独核查。
 

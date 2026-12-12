@@ -53,7 +53,7 @@
 ## 基线
 
 - Node.js `25.5.0`，pnpm `11.15.1`，TypeScript `6.0.3`，Vitest `4.1.10`。
-- DSH 开发依赖固定 `0.2.0-rc.2`，Cordis `4.0.4`；最低 peer 范围为 `>=0.2.0-rc.2`。依赖及运行方式见[包声明](<../package.json>)、[workspace catalog](<../pnpm-workspace.yaml>)。
+- DSH 开发依赖固定 `0.2.3-alpha.3`，Cordis `4.2.0-alpha.2`；最低 peer 范围为 `>=0.2.3-alpha.3`。依赖及运行方式见[包声明](<../package.json>)、[workspace catalog](<../pnpm-workspace.yaml>)。
 - starter 模板 commit `ff0c32c923172c3505044763de9d6420611146bd`；全部实现只使用 DSH 公开接口，未引入平台私有能力。
 
 ## 已通过的 gate

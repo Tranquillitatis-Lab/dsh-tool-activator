@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ToolCatalogItem } from './types'
 
 /** What one sync did, so the caller can report it without a logger. */
@@ -60,6 +61,16 @@ function reportMissingRestriction(): void {
  */
 function supportsScopedRestriction(ctx: Context): boolean {
   return typeof (ctx.tools as { restrict?: unknown }).restrict === 'function'
+}
+
+const EMPTY_HIDING: ToolHiding = {
+  installed: false,
+  sync: (_agent, catalog) => ({ deny: 0, total: catalog.length, installed: false }),
+  setGateResolver: () => {},
+  catalog: () => [],
+  reset: () => {},
+  forget: () => {},
+  restore: () => {},
 }
 
 /**
