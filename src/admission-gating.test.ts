@@ -54,6 +54,27 @@ function agent(host: FakeHost, id: string): Agent {
 }
 
 describe('createToolHiding', () => {
+  it('keeps inherited tools discoverable across 20 masked reads and an activation', () => {
+    const fake = host()
+    const hiding = createToolHiding(fake.ctx)
+    const owner = agent(fake, 'owner')
+    const names = ['read', 'web_search', 'web_fetch']
+    const enabled = new Set(['read'])
+    const visible = (): string[] => names.filter(name => !fake.restrictions.some(mask => mask.deny.includes(name)))
+    for (let step = 0; step < 20; step++) {
+      const schemas = catalog(visible()).flatMap(entry => entry.tools)
+      const known = hiding.completeCatalog(owner, schemas).map(tool => tool.name)
+      expect(new Set(known)).toEqual(new Set(names))
+      if (step === 10)
+        enabled.add('web_search')
+      hiding.sync(owner, catalog(known), enabled)
+      expect(visible()).toEqual([...enabled])
+      expect(hiding.completeCatalog(agent(fake, 'other'), [])).toEqual([])
+    }
+    hiding.forget(owner)
+    expect(hiding.completeCatalog(owner, [])).toEqual([])
+  })
+
   it('withholds every managed tool the session may not call', () => {
     const fake = host()
     const hiding = createToolHiding(fake.ctx)

@@ -264,7 +264,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
       byName.set(definition.name, definition)
     for (const definition of scopedSchemas(agent))
       byName.set(definition.name, definition)
-    return [...byName.values()]
+    return hiding.completeCatalog(agent, [...byName.values()])
   }
 
   function scopedSchemas(scope: Agent | undefined): readonly ToolDefinition[] {

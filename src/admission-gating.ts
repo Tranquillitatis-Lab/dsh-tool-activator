@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { ToolCatalogItem } from './types'
 
 /** What one sync did, so the caller can report it without a logger. */
@@ -11,6 +12,7 @@ export interface HidingResult {
 }
 
 export interface ToolHiding {
+  completeCatalog: (agent: Agent, visible: readonly ToolSchema[]) => ToolSchema[]
   /**
    * Present the tools this plugin enabled for one agent.
    *
@@ -32,6 +34,7 @@ export interface ToolHiding {
 }
 
 interface AgentRestriction {
+  hidden: ToolSchema[]
   /** The deny list the mask was built from, to skip rewriting an unchanged one. */
   key: string
   dispose: () => void
@@ -71,60 +74,53 @@ function supportsScopedRestriction(ctx: Context): boolean {
  */
 export function createToolHiding(ctx: Context): ToolHiding {
   const restrictions = new Map<Agent, AgentRestriction>()
-  /**
-   * Every managed tool this gate has ever seen for one agent.
-   *
-   * The catalog is read through the agent's own scope, which is the view this
-   * gate itself masks: an inactive tool vanishes from the next read and would
-   * drop out of the deny list, and rewriting the mask without it would unmask it
-   * for one step before the following read hides it again — a flip on every
-   * prompt assembly. Keeping the names is what makes the mask monotone; a name
-   * the host later retires stays behind as a deny entry that matches nothing,
-   * which costs less than the flip.
-   */
-  const managedSeen = new Map<Agent, Set<string>>()
   const installed = supportsScopedRestriction(ctx)
 
+  // A masked inherited entry can disappear from both registry views. Keep only
+  // discovery metadata, never an executable definition or a dispatch fallback.
+  function completeCatalog(agent: Agent, visible: readonly ToolSchema[]): ToolSchema[] {
+    const known = new Map(visible.map(tool => [tool.name, tool]))
+    for (const tool of restrictions.get(agent)?.hidden ?? []) {
+      if (!known.has(tool.name))
+        known.set(tool.name, tool)
+    }
+    return [...known.values()]
+  }
+
   function sync(agent: Agent, catalog: readonly ToolCatalogItem[], enabled: ReadonlySet<string>): HidingResult {
-    let managed = managedSeen.get(agent)
-    if (managed === undefined) {
-      managed = new Set()
-      managedSeen.set(agent, managed)
-    }
-    for (const entry of catalog) {
-      for (const tool of entry.tools)
-        managed.add(tool.name)
-    }
-    const deny = [...managed].filter(name => !enabled.has(name))
+    const managed = completeCatalog(agent, catalog.flatMap(entry => entry.tools))
+    const hidden = managed.filter(tool => !enabled.has(tool.name))
+      .map(({ name, description, parameters }) => ({ name, description, parameters }))
+    const deny = hidden.map(tool => tool.name)
     const key = [...deny].sort().join('\n')
     const current = restrictions.get(agent)
-    if (current !== undefined && current.key === key)
-      return { deny: deny.length, total: managed.size, installed }
+    if (current !== undefined && current.key === key) {
+      current.hidden = hidden
+      return { deny: deny.length, total: managed.length, installed }
+    }
     current?.dispose()
     restrictions.delete(agent)
     if (!installed) {
       reportMissingRestriction()
-      return { deny: deny.length, total: managed.size, installed }
+      return { deny: deny.length, total: managed.length, installed }
     }
     if (deny.length > 0) {
       const dispose = agent.ctx.tools.restrict({ deny })
-      restrictions.set(agent, { key, dispose })
+      restrictions.set(agent, { key, dispose, hidden })
     }
-    return { deny: deny.length, total: managed.size, installed }
+    return { deny: deny.length, total: managed.length, installed }
   }
 
   function forget(agent: Agent): void {
     restrictions.get(agent)?.dispose()
     restrictions.delete(agent)
-    managedSeen.delete(agent)
   }
 
   function restore(): void {
     for (const restriction of restrictions.values())
       restriction.dispose()
     restrictions.clear()
-    managedSeen.clear()
   }
 
-  return { sync, forget, restore, installed }
+  return { completeCatalog, sync, forget, restore, installed }
 }
