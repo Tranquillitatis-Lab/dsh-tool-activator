@@ -12,7 +12,7 @@ export interface HidingResult {
 }
 
 export interface ToolHiding {
-  completeCatalog: (agent: Agent, visible: readonly ToolSchema[]) => ToolSchema[]
+  completeCatalog: (agent: Agent, visible: readonly ToolSchema[], unscoped?: readonly ToolSchema[]) => ToolSchema[]
   /**
    * Present the tools this plugin enabled for one agent.
    *
@@ -74,12 +74,24 @@ function supportsScopedRestriction(ctx: Context): boolean {
  */
 export function createToolHiding(ctx: Context): ToolHiding {
   const restrictions = new Map<Agent, AgentRestriction>()
+  const globalNames = new WeakMap<Agent, ReadonlySet<string>>()
   const installed = supportsScopedRestriction(ctx)
 
   // A masked inherited entry can disappear from both registry views. Keep only
   // discovery metadata, never an executable definition or a dispatch fallback.
-  function completeCatalog(agent: Agent, visible: readonly ToolSchema[]): ToolSchema[] {
-    const known = new Map(visible.map(tool => [tool.name, tool]))
+  function completeCatalog(agent: Agent, visible: readonly ToolSchema[], unscoped?: readonly ToolSchema[]): ToolSchema[] {
+    const known = new Map(unscoped?.map(tool => [tool.name, tool]))
+    if (unscoped) {
+      // Our agent mask cannot hide a global registration from a successful
+      // unscoped read. Do not resurrect one that has since been unregistered.
+      const previous = globalNames.get(agent)
+      const restriction = restrictions.get(agent)
+      if (previous && restriction)
+        restriction.hidden = restriction.hidden.filter(tool => !previous.has(tool.name) || known.has(tool.name))
+      globalNames.set(agent, new Set(known.keys()))
+    }
+    for (const tool of visible)
+      known.set(tool.name, tool)
     for (const tool of restrictions.get(agent)?.hidden ?? []) {
       if (!known.has(tool.name))
         known.set(tool.name, tool)
@@ -112,6 +124,7 @@ export function createToolHiding(ctx: Context): ToolHiding {
   }
 
   function forget(agent: Agent): void {
+    globalNames.delete(agent)
     restrictions.get(agent)?.dispose()
     restrictions.delete(agent)
   }

@@ -63,6 +63,12 @@
 }
 ```
 
+### 工具目录变动提示
+
+每个 Agent 首次看到目录时只建立基线。目录变化后，下一次成功提交的 `activate_tools` 回执会在 `content` 末尾按标识列出净变化，例如 `Tool catalog changes - added: web_search; removed: old_search; changed: mcp.mail.`。工具或组的名称、说明、组成员或输入参数变化都算 `changed`。提示不会更改 `notFound`，也不会自动激活列出的工具。
+
+同一批变化只提示一次。重复组装提示词、激活失败或取消都不会消耗提示，单纯从未激活变为已激活也不算目录变动。Agent 重建或插件重载后重新建立基线。
+
 ### 激活不重写请求头
 
 路由声明支持对话中途变更工具时（`deepseek-flash` 等，见模型目录的 `toolUpdate`），插件把**全部**工具一次性声明出去：基础工具正常声明，其余标 `defer_loading`（不占上下文 token）。激活因此不改动声明列表，只在会话尾部追加一条 `tool_addition`，提供方此前缓存的前缀保持有效。
