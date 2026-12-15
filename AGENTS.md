@@ -18,7 +18,7 @@
 
 - 使用 TypeScript，保持 strict 类型检查。
 - 使用 ESM，所有包保留 `"type": "module"`。
-- 使用 pnpm；依赖版本优先通过 `pnpm-workspace.yaml` 的命名 catalog 管理。
+- 使用 pnpm；依赖版本直接写在 `package.json` 中，不使用 `catalog:` 协议。插件从 Git 源安装时不会经过 `pnpm publish` 的协议替换，外部安装无法解析 catalog specifier。
 - 使用 `@antfu/eslint-config`，不引入 Prettier。
 - 提交前运行 `pnpm run lint --fix`，不要新增独立的 `lint:fix` script。
 - 完成非平凡改动后必须运行 lint、typecheck、test 和相关 build。
