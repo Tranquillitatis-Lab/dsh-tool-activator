@@ -14,6 +14,7 @@ import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { activationContent, activationEnvelope, activationHistorySchema, parseActivation } from './activation'
 import { createToolHiding } from './admission-gating'
 import { buildToolCatalog, enabledToolNames } from './catalog'
+import { catalogDiff, catalogSnapshot } from './catalog-diff'
 import { validatePolicy } from './config'
 import { ACTIVATION_CONTEXT_NAME, ACTIVATION_CONTEXT_ORDER, ACTIVATION_PRODUCER, ACTIVATION_PROJECTION_KEY, ACTIVATION_VERSION, ACTIVATOR_TOOL_NAME } from './constants'
 import { emptyActivationHistory, foldActivationEvent, mergeActivation } from './history'
@@ -36,6 +37,7 @@ interface DirectoryCapability {
 export async function installToolActivator(ctx: Context, config: ToolActivatorConfig): Promise<void> {
   const lifetime = new AbortController()
   const executions = new Map<ToolExecutionToken, ActivationExecution>()
+  const reportedCatalogs = new WeakMap<Agent, ReadonlyMap<string, string>>()
   const hiding = createToolHiding(ctx)
   // Registration is asynchronous in 0.3.0: the host validates the state schema and
   // prepares the drive before the handle answers, so the plugin waits for it rather
@@ -177,7 +179,9 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     const sdk = assembly.sections.some(section => section.name === 'tools:sdk' && section.text.length > 0)
       ? await renderSdk(ctx.tools.getAll(agent).filter(definition => definition.name !== 'run_code' && enabled.has(definition.name)))
       : undefined
-    return filterPromptAssembly(assembly, catalog, policy, enabled, sdk, instructions)
+    const presentation = filterPromptAssembly(assembly, catalog, policy, enabled, sdk, instructions)
+    rememberInitialCatalog(agent, catalog)
+    return presentation
   })
   ctx.on('tools/result', (exec) => {
     executions.delete(exec.token)
@@ -185,6 +189,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
   })
   ctx.on('agent/disposed', ({ agent }) => {
     hiding.forget(agent)
+    reportedCatalogs.delete(agent)
     clearAgent(agent)
   })
   ctx.on('session/event', (session, event) => {
@@ -259,27 +264,27 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
    * catalog and the settings page list.
    */
   function knownSchemas(agent: Agent): ToolSchema[] {
-    const byName = new Map<string, ToolSchema>()
-    for (const definition of scopedSchemas(undefined))
-      byName.set(definition.name, definition)
-    for (const definition of scopedSchemas(agent))
-      byName.set(definition.name, definition)
-    return hiding.completeCatalog(agent, [...byName.values()])
+    const unscoped = scopedSchemas(undefined)
+    return hiding.completeCatalog(agent, scopedSchemas(agent) ?? [], unscoped)
   }
 
-  function scopedSchemas(scope: Agent | undefined): readonly ToolDefinition[] {
+  function scopedSchemas(scope: Agent | undefined): readonly ToolDefinition[] | undefined {
     try {
       return scope === undefined ? ctx.tools.getAll() : ctx.tools.getAll(scope)
     }
     catch {
-      // A view without a selected root answers nothing, which contributes the same
-      // empty catalog as a registry that offers no tools.
-      return []
+      // A missing root is not evidence that its tools were unregistered.
+      return undefined
     }
   }
 
   function catalogOf(agent: Agent, policy: ToolPolicy): ToolCatalogItem[] {
     return buildToolCatalog(knownSchemas(agent), policy)
+  }
+
+  function rememberInitialCatalog(agent: Agent, catalog: ToolCatalogItem[]): void {
+    if (!reportedCatalogs.has(agent))
+      reportedCatalogs.set(agent, catalogSnapshot(catalog))
   }
 
   async function renderSdk(candidates: readonly ToolDefinition[]): Promise<string> {
@@ -337,6 +342,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     }
     const policy = requireExecution(agent, record, signal)
     const catalog = catalogOf(agent, policy)
+    rememberInitialCatalog(agent, catalog)
     const history = historyOf(agent)
     const enabled = enabledToolNames(catalog, policy, history.activatedToolIds)
     const active = catalog.filter(entry => entry.tools.every(schema => enabled.has(schema.name))).map(entry => entry.identifier)
@@ -438,7 +444,15 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
       // declarations before assembling: mask from the merged history here instead of
       // waiting for a fold that has not happened yet.
       applyHiding(agent, catalog, enabledToolNames(catalog, policy, history.activatedToolIds))
-      return activationContent(receipt)
+      // Only a finalized receipt consumes changes, even if prompts were rebuilt
+      // or other activations started while this call was waiting for approval.
+      const current = catalogSnapshot(catalog)
+      const changes = catalogDiff(reportedCatalogs.get(agent) ?? current, current)
+      if (changes)
+        receipt.content += `\n${changes}`
+      const content = activationContent(receipt)
+      reportedCatalogs.set(agent, current)
+      return content
     }
     catch {
       return [{ type: 'text', text: 'Tool activation was not committed because its final state could not be validated. Retry after checking the current tool catalog.' }]

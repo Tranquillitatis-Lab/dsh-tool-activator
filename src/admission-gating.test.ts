@@ -54,6 +54,23 @@ function agent(host: FakeHost, id: string): Agent {
 }
 
 describe('createToolHiding', () => {
+  it('only retires cached global tools after a successful unscoped read', () => {
+    const fake = host()
+    const hiding = createToolHiding(fake.ctx)
+    const owner = agent(fake, 'owner')
+    const entries = catalog(['global', 'inherited'])
+    const global = entries[0]!.tools
+    const scoped = entries[1]!.tools
+    hiding.completeCatalog(owner, scoped, global)
+    hiding.sync(owner, entries, new Set())
+
+    expect(hiding.completeCatalog(owner, [], undefined)).toEqual([...global, ...scoped])
+    expect(hiding.completeCatalog(owner, [], [])).toEqual(scoped)
+    hiding.sync(owner, [entries[1]!], new Set())
+    expect(fake.restrictions[0]!.deny).toEqual(['inherited'])
+    expect(hiding.completeCatalog(owner, [], global)).toEqual([...global, ...scoped])
+  })
+
   it('keeps inherited tools discoverable across 20 masked reads and an activation', () => {
     const fake = host()
     const hiding = createToolHiding(fake.ctx)
