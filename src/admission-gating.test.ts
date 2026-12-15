@@ -92,6 +92,27 @@ describe('createToolHiding', () => {
     expect(hiding.completeCatalog(owner, [])).toEqual([])
   })
 
+  it('keeps a masked scoped tool when a same-named global registration is retired', () => {
+    const fake = host()
+    const hiding = createToolHiding(fake.ctx)
+    const owner = agent(fake, 'owner')
+    const global = { description: 'global description', name: 'apply_patch', parameters: {} }
+    const scoped = { description: 'scoped description', name: 'apply_patch', parameters: {} }
+
+    expect(hiding.completeCatalog(owner, [scoped], [global])).toEqual([scoped])
+    hiding.sync(owner, [...catalog(['read']), {
+      apiDescriptions: [{ description: scoped.description, name: scoped.name }],
+      description: scoped.description,
+      identifier: 'apply_patch',
+      name: 'apply_patch',
+      sections: [],
+      tools: [scoped],
+    }], new Set(['read']))
+
+    expect(hiding.completeCatalog(owner, [], [])).toEqual([scoped])
+    expect(fake.restrictions[0]!.deny).toEqual(['apply_patch'])
+  })
+
   it('withholds every managed tool the session may not call', () => {
     const fake = host()
     const hiding = createToolHiding(fake.ctx)

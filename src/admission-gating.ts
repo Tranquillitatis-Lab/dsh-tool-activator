@@ -34,10 +34,18 @@ export interface ToolHiding {
 }
 
 interface AgentRestriction {
-  hidden: ToolSchema[]
   /** The deny list the mask was built from, to skip rewriting an unchanged one. */
   key: string
   dispose: () => void
+}
+
+interface KnownToolState {
+  /** Inactive schemas remembered for discovery, independent of the mask's lifetime. */
+  hidden: Map<string, ToolSchema>
+  /** Names the last successful unscoped read offered as global registrations. */
+  globalNames: Set<string>
+  /** Names seen in the agent's view under a definition the unscoped view does not carry. */
+  scopedOnly: Set<string>
 }
 
 let reportedMissingRestriction = false
@@ -74,25 +82,39 @@ function supportsScopedRestriction(ctx: Context): boolean {
  */
 export function createToolHiding(ctx: Context): ToolHiding {
   const restrictions = new Map<Agent, AgentRestriction>()
-  const globalNames = new WeakMap<Agent, ReadonlySet<string>>()
+  const knownTools = new Map<Agent, KnownToolState>()
   const installed = supportsScopedRestriction(ctx)
+
+  function stateFor(agent: Agent): KnownToolState {
+    let state = knownTools.get(agent)
+    if (state === undefined) {
+      state = { hidden: new Map(), globalNames: new Set(), scopedOnly: new Set() }
+      knownTools.set(agent, state)
+    }
+    return state
+  }
 
   // A masked inherited entry can disappear from both registry views. Keep only
   // discovery metadata, never an executable definition or a dispatch fallback.
   function completeCatalog(agent: Agent, visible: readonly ToolSchema[], unscoped?: readonly ToolSchema[]): ToolSchema[] {
+    const state = stateFor(agent)
     const known = new Map(unscoped?.map(tool => [tool.name, tool]))
-    if (unscoped) {
+    if (unscoped !== undefined) {
       // Our agent mask cannot hide a global registration from a successful
-      // unscoped read. Do not resurrect one that has since been unregistered.
-      const previous = globalNames.get(agent)
-      const restriction = restrictions.get(agent)
-      if (previous && restriction)
-        restriction.hidden = restriction.hidden.filter(tool => !previous.has(tool.name) || known.has(tool.name))
-      globalNames.set(agent, new Set(known.keys()))
+      // unscoped read, so its disappearance retires a purely global tool. A
+      // tool a nearer scope defines under the same name stays installed.
+      for (const name of state.globalNames) {
+        if (!known.has(name) && !state.scopedOnly.has(name))
+          state.hidden.delete(name)
+      }
+      state.globalNames = new Set(known.keys())
     }
-    for (const tool of visible)
+    for (const tool of visible) {
+      if (unscoped !== undefined && known.get(tool.name) !== tool)
+        state.scopedOnly.add(tool.name)
       known.set(tool.name, tool)
-    for (const tool of restrictions.get(agent)?.hidden ?? []) {
+    }
+    for (const tool of state.hidden.values()) {
       if (!known.has(tool.name))
         known.set(tool.name, tool)
     }
@@ -103,13 +125,12 @@ export function createToolHiding(ctx: Context): ToolHiding {
     const managed = completeCatalog(agent, catalog.flatMap(entry => entry.tools))
     const hidden = managed.filter(tool => !enabled.has(tool.name))
       .map(({ name, description, parameters }) => ({ name, description, parameters }))
+    stateFor(agent).hidden = new Map(hidden.map(tool => [tool.name, tool]))
     const deny = hidden.map(tool => tool.name)
     const key = [...deny].sort().join('\n')
     const current = restrictions.get(agent)
-    if (current !== undefined && current.key === key) {
-      current.hidden = hidden
+    if (current !== undefined && current.key === key)
       return { deny: deny.length, total: managed.length, installed }
-    }
     current?.dispose()
     restrictions.delete(agent)
     if (!installed) {
@@ -118,13 +139,13 @@ export function createToolHiding(ctx: Context): ToolHiding {
     }
     if (deny.length > 0) {
       const dispose = agent.ctx.tools.restrict({ deny })
-      restrictions.set(agent, { key, dispose, hidden })
+      restrictions.set(agent, { key, dispose })
     }
     return { deny: deny.length, total: managed.length, installed }
   }
 
   function forget(agent: Agent): void {
-    globalNames.delete(agent)
+    knownTools.delete(agent)
     restrictions.get(agent)?.dispose()
     restrictions.delete(agent)
   }
@@ -133,6 +154,7 @@ export function createToolHiding(ctx: Context): ToolHiding {
     for (const restriction of restrictions.values())
       restriction.dispose()
     restrictions.clear()
+    knownTools.clear()
   }
 
   return { completeCatalog, sync, forget, restore, installed }
