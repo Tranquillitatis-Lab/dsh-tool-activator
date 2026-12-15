@@ -34,6 +34,19 @@ describe('source distribution contracts', () => {
     expect(manifest.files).not.toContain('source')
   })
 
+  it('declares installable dependencies with real versions instead of catalog protocols', async () => {
+    // pnpm only rewrites catalog: specifiers during publish; a Git-source
+    // install reads package.json directly and fails to resolve catalog:.
+    const manifest = JSON.parse(await readFile(new URL('package.json', root), 'utf8'))
+    const dependencyFields = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
+    const catalogSpecifiers = dependencyFields.flatMap(field =>
+      Object.entries(manifest[field] ?? {})
+        .filter(([, specifier]) => typeof specifier === 'string' && specifier.startsWith('catalog:'))
+        .map(([name]) => `${field}.${name}`),
+    )
+    expect(catalogSpecifiers).toEqual([])
+  })
+
   it('styles itself with one owned style tag instead of a CSS-in-JS runtime', async () => {
     // The platform records an owned `<style data-plugin-css>` tag per client
     // bundle; a runtime CSS library would drag the plugin into the host
