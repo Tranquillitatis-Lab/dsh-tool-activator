@@ -14,6 +14,7 @@ import { DEFAULT_POLICY } from './shared'
 
 async function host() {
   const registry = new Map<string, ToolSchema>()
+  const presetRegistry = new Map<string, ToolSchema>()
   const agents = new Map<string, Agent>()
   const masks = new Map<Agent, readonly string[]>()
   let tool: ToolDefinition
@@ -21,8 +22,11 @@ async function host() {
   const ctx = {
     agents: { get: (id: string) => agents.get(id) },
     tools: {
-      getAll: (agent?: Agent) => [...registry.values()].filter(entry => !agent || !masks.get(agent)?.includes(entry.name)),
-      get: (name: string) => registry.get(name),
+      getAll: (agent?: Agent) => [...agent === undefined ? registry.values() : [...presetRegistry.values(), ...registry.values()]]
+        .filter(entry => !agent || !masks.get(agent)?.includes(entry.name)),
+      get: (name: string, agent?: Agent) => agent && masks.get(agent)?.includes(name)
+        ? undefined
+        : presetRegistry.get(name) ?? registry.get(name),
       register: (definition: ToolDefinition) => {
         tool = definition
         registry.set(tool.name, tool)
@@ -57,6 +61,10 @@ async function host() {
     registry.set(name, { name, description: `${name} description`, parameters: {} })
   }
 
+  function addPreset(name: string): void {
+    presetRegistry.set(name, { name, description: `${name} description`, parameters: {} })
+  }
+
   async function prompt(agent: Agent): Promise<string> {
     const input = { sections: [], variables: {}, contexts: [{ name: ACTIVATION_CONTEXT_NAME, text: '' }] }
     const output = await assemble(input, { agent, scope: agent }, async () => input)
@@ -74,7 +82,7 @@ async function host() {
     }
   }
 
-  return { add, agent, prompt, registry, start }
+  return { add, addPreset, agent, prompt, registry, start }
 }
 
 describe('activate_tools catalog notifications', () => {
@@ -118,5 +126,27 @@ describe('activate_tools catalog notifications', () => {
     add('write')
     expect(second()?.content).toContain('Tool catalog changes - added: search, write.')
     expect(first()?.content).not.toContain('Tool catalog changes')
+  })
+})
+
+describe('activate_tools prompt catalog', () => {
+  it('keeps the discovery catalog stable across prompt assemblies when preset tools are masked', async () => {
+    const { add, addPreset, agent, prompt } = await host()
+    for (const name of ['read', 'glob', 'grep', 'write', 'edit', 'skill', 'ask_user_question', 'todo_write'])
+      addPreset(name)
+    add('team_task_list')
+    for (const name of ['apply_patch', 'job_kill', 'schedule_create'])
+      addPreset(name)
+    const owner = agent('owner')
+
+    const snapshots = [await prompt(owner), await prompt(owner), await prompt(owner)]
+    for (const snapshot of snapshots) {
+      expect(snapshot).toContain('identifier="apply_patch"')
+      expect(snapshot).toContain('identifier="job_kill"')
+      expect(snapshot).toContain('identifier="schedule_create"')
+      expect(snapshot).toContain('identifier="team_task_list"')
+    }
+    expect(snapshots[1]).toBe(snapshots[0])
+    expect(snapshots[2]).toBe(snapshots[0])
   })
 })
