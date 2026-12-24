@@ -4,23 +4,29 @@ import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { PromptPresentation } from '@deepseek-ai/dsh-system-prompt'
 import type { ToolDefinition, ToolExecutionResult, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type { ToolActivatorConfig } from './config'
-import type { ActivationReceipt } from './types'
+import type { ToolPolicy } from './shared'
+import type { ActivationCatalog, ActivationReceipt } from './types'
 import { describe, expect, it } from 'vitest'
 import { receiptFromContent } from './activation'
-import { ACTIVATION_CONTEXT_NAME } from './constants'
+import { ACTIVATION_CONTEXT_NAME, SETTINGS_REMOTE_NAMESPACE } from './constants'
 import { emptyActivationHistory } from './history'
 import { installToolActivator } from './host'
 import { DEFAULT_POLICY } from './shared'
 
-async function host() {
+async function host(overrides: Partial<ToolPolicy> = {}) {
+  let policy: ToolPolicy = { ...DEFAULT_POLICY, requireApproval: false, ...overrides }
   const registry = new Map<string, ToolSchema>()
   const presetRegistry = new Map<string, ToolSchema>()
   const agents = new Map<string, Agent>()
   const masks = new Map<Agent, readonly string[]>()
+  const provided = new Map<string, unknown>()
   let tool: ToolDefinition
   let assemble: (input: PromptPresentation, context: { agent: Agent, scope: Agent }, next: () => Promise<PromptPresentation>) => Promise<PromptPresentation>
   const ctx = {
-    agents: { get: (id: string) => agents.get(id) },
+    agents: {
+      get: (id: string) => agents.get(id),
+      list: () => [...agents.values()],
+    },
     tools: {
       getAll: (agent?: Agent) => [...agent === undefined ? registry.values() : [...presetRegistry.values(), ...registry.values()]]
         .filter(entry => !agent || !masks.get(agent)?.includes(entry.name)),
@@ -41,10 +47,12 @@ async function host() {
         assemble = listener
     },
     inject: () => {},
-    provide: () => {},
+    provide: (key: string, value: unknown) => {
+      provided.set(key, value)
+    },
     effect: (install: () => void) => install(),
   }
-  await installToolActivator(ctx as unknown as Context, { get: () => ({ ...DEFAULT_POLICY, requireApproval: false }) } as ToolActivatorConfig)
+  await installToolActivator(ctx as unknown as Context, { get: () => policy } as ToolActivatorConfig)
 
   function agent(id: string): Agent {
     const owner = { id, ctx: {} } as unknown as Agent
@@ -71,6 +79,21 @@ async function host() {
     return String(output.variables.tool_activator_context)
   }
 
+  function catalog(): ActivationCatalog {
+    const remote = provided.get(SETTINGS_REMOTE_NAMESPACE) as { catalog: () => ActivationCatalog } | undefined
+    if (remote === undefined)
+      throw new Error('tool activator remote was not provided')
+    return remote.catalog()
+  }
+
+  function visible(agent: Agent): string[] {
+    return ctx.tools.getAll(agent).map(entry => entry.name)
+  }
+
+  function setPolicy(next: Partial<ToolPolicy>): void {
+    policy = { ...policy, ...next }
+  }
+
   let call = 0
   async function start(agent: Agent, ...identifiers: string[]) {
     const signal = new AbortController().signal
@@ -82,7 +105,7 @@ async function host() {
     }
   }
 
-  return { add, addPreset, agent, prompt, registry, start }
+  return { add, addPreset, agent, catalog, prompt, registry, setPolicy, start, visible }
 }
 
 describe('activate_tools catalog notifications', () => {
@@ -148,5 +171,80 @@ describe('activate_tools prompt catalog', () => {
     }
     expect(snapshots[1]).toBe(snapshots[0])
     expect(snapshots[2]).toBe(snapshots[0])
+  })
+})
+
+describe('settings tool catalog', () => {
+  it('still lists global inactive tools when no agent is live', async () => {
+    const { add, catalog } = await host()
+    add('read')
+    add('apply_patch')
+
+    expect(catalog().entries.find(entry => entry.identifier === 'apply_patch')).toMatchObject({
+      name: 'apply_patch',
+      tools: ['apply_patch'],
+    })
+  })
+
+  it('keeps preset-only inactive tools listed after the agent mask hides them', async () => {
+    const { add, addPreset, agent, catalog, prompt, visible } = await host()
+    add('read')
+    addPreset('history_list')
+    addPreset('context_compact')
+    const owner = agent('owner')
+
+    const discovery = await prompt(owner)
+    expect(discovery).toContain('identifier="history_list"')
+    expect(discovery).toContain('identifier="context_compact"')
+    expect(visible(owner)).not.toContain('history_list')
+    expect(visible(owner)).not.toContain('context_compact')
+
+    const settings = catalog()
+    expect(settings.entries.find(entry => entry.identifier === 'history_list')).toMatchObject({
+      name: 'history_list',
+      tools: ['history_list'],
+    })
+    expect(settings.entries.find(entry => entry.identifier === 'context_compact')).toMatchObject({
+      name: 'context_compact',
+      tools: ['context_compact'],
+    })
+    expect(settings.basicTools).toEqual(DEFAULT_POLICY.basicTools)
+    expect(visible(owner)).not.toContain('history_list')
+    expect(visible(owner)).not.toContain('context_compact')
+  })
+
+  it('exposes grouped preset-only tools as pending until their group is activated', async () => {
+    const { add, addPreset, agent, catalog, prompt, setPolicy, start, visible } = await host()
+    add('read')
+    addPreset('history_list')
+    addPreset('context_compact')
+    const owner = agent('owner')
+    await prompt(owner)
+    setPolicy({
+      groups: [{ identifier: 'weave', name: 'Weave', description: '', tools: ['history_list', 'context_compact'], sections: [] }],
+    })
+
+    const pending = catalog()
+    expect(pending.entries.find(entry => entry.identifier === 'weave')).toMatchObject({
+      name: 'Weave',
+      tools: ['context_compact', 'history_list'],
+    })
+    expect(pending.entries.some(entry => entry.tools.includes('history_list') && entry.identifier !== 'weave')).toBe(false)
+    expect(pending.basicTools).not.toContain('history_list')
+    expect(pending.basicTools).not.toContain('context_compact')
+    expect(visible(owner)).not.toContain('history_list')
+    expect(visible(owner)).not.toContain('context_compact')
+    const discovery = await prompt(owner)
+    expect(discovery).toContain('identifier="weave"')
+    expect(discovery).not.toContain('identifier="history_list"')
+    expect(discovery).not.toContain('identifier="context_compact"')
+
+    const receipt = (await start(owner, 'weave'))()!
+    expect(receipt.state.activatedTools.map(tool => tool.identifier)).toEqual(['weave'])
+    expect(receipt.commit.activatedToolIds).toEqual(['weave'])
+    expect(visible(owner)).toContain('history_list')
+    expect(visible(owner)).toContain('context_compact')
+    expect(catalog().basicTools).not.toContain('history_list')
+    expect(catalog().basicTools).not.toContain('context_compact')
   })
 })

@@ -15,28 +15,34 @@ const REMOTE_METHODS = '@deepseek-ai/dsh-typert-protocol/remote-methods'
  * from the config document.
  */
 export class ToolActivatorRemote {
-  constructor(private readonly ctx: Context, private readonly policy: () => ToolPolicy) {}
+  constructor(
+    private readonly ctx: Context,
+    private readonly policy: () => ToolPolicy,
+    private readonly knownSchemas: (agent: Agent) => readonly ToolSchema[],
+  ) {}
 
   /**
    * Every tool this installation can expose. A scope-less read only sees the
    * global registry, so the live agents' scopes are unioned in: those are the
-   * tools a session can actually reach.
+   * tools a session can actually reach. Each agent's view is completed with
+   * the inactive tools its gate hides, so tools registered only in a preset
+   * remain listed here after the agent scope no longer offers them.
    */
   private schemas(): ToolSchema[] {
     const byName = new Map<string, ToolSchema>()
-    for (const schema of this.entries(undefined))
+    for (const schema of this.entries())
       byName.set(schema.name, schema)
     for (const agent of this.agents()) {
-      for (const schema of this.entries(agent))
+      for (const schema of this.knownSchemas(agent))
         byName.set(schema.name, schema)
     }
     return [...byName.values()]
   }
 
-  /** One scope's entries; a view without a selected root offers none. */
-  private entries(scope: Agent | undefined): readonly ToolSchema[] {
+  /** The global entries; a view without a selected root offers none. */
+  private entries(): readonly ToolSchema[] {
     try {
-      return scope === undefined ? this.ctx.tools.getAll() : this.ctx.tools.getAll(scope)
+      return this.ctx.tools.getAll()
     }
     catch {
       return []
@@ -82,7 +88,7 @@ export class ToolActivatorRemote {
   }
 }
 
-export function provideToolActivatorRemote(ctx: Context, policy: () => ToolPolicy): void {
+export function provideToolActivatorRemote(ctx: Context, policy: () => ToolPolicy, knownSchemas: (agent: Agent) => readonly ToolSchema[]): void {
   Object.defineProperty(ToolActivatorRemote.prototype, REMOTE_METHODS, {
     value: Object.freeze({
       version: 1,
@@ -92,7 +98,7 @@ export function provideToolActivatorRemote(ctx: Context, policy: () => ToolPolic
     configurable: true,
     writable: false,
   })
-  const remote = new ToolActivatorRemote(ctx, policy)
+  const remote = new ToolActivatorRemote(ctx, policy, knownSchemas)
   Reflect.set(remote, 'typertRemote', Object.freeze({
     service: remote,
     serviceKey: SETTINGS_REMOTE_NAMESPACE,
