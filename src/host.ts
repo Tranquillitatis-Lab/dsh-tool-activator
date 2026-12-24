@@ -145,7 +145,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     return undefined
   })
   ctx.tools.register(tool)
-  provideToolActivatorRemote(ctx, policySnapshot)
+  provideToolActivatorRemote(ctx, policySnapshot, knownSchemas)
   ctx.systemPrompt.variable('tool_activator_context', () => '')
   ctx.systemPrompt.context({
     name: ACTIVATION_CONTEXT_NAME,

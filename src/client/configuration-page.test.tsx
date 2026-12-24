@@ -309,4 +309,43 @@ describe('tool configuration page', () => {
     expect(container.querySelector(`.${CLASSES.list}`)).toBeNull()
     expect(container.textContent).toContain('默认只提供基础工具')
   })
+
+  it('lists preset-only inactive tools and saves a group that selects them', async () => {
+    const presetCatalog: ActivationCatalog = {
+      autoGroupMcp: true,
+      basicTools: ['read'],
+      baseTools: ['read'],
+      entries: [
+        { identifier: 'activate_tools', name: 'activate_tools', description: 'Enable tools on demand', tools: ['activate_tools'] },
+        { identifier: 'read', name: 'read', description: 'Read a file from disk', tools: ['read'] },
+        { identifier: 'history_list', name: 'history_list', description: 'List conversation history', tools: ['history_list'] },
+        { identifier: 'context_compact', name: 'context_compact', description: 'Compact the conversation context', tools: ['context_compact'] },
+      ],
+      groups: [],
+      requireApproval: true,
+    }
+    const scope = scopeOf({ basicTools: ['read'], groups: [] })
+    renderPage(scope, async () => presetCatalog)
+
+    expect(await screen.findByText('已安装但需先激活（2 个）')).toBeTruthy()
+    expect(screen.getByText('List conversation history')).toBeTruthy()
+    expect(screen.getByText('Compact the conversation context')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: '默认加载 history_list' }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('switch', { name: '默认加载 context_compact' }).getAttribute('aria-checked')).toBe('false')
+
+    fireEvent.click(screen.getByRole('button', { name: '添加分组' }))
+    fireEvent.click(screen.getByLabelText('history_list'))
+    fireEvent.click(screen.getByLabelText('context_compact'))
+    expect(scope.mutate).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText('标识符'), { target: { value: 'weave' } })
+
+    await waitFor(() => expect(scope.mutate).toHaveBeenCalledTimes(1))
+    expect(scope.mutate).toHaveBeenCalledWith(
+      [{ op: 'set', path: ['groups'], value: [{ identifier: 'weave', name: '', description: '', tools: ['history_list', 'context_compact'], sections: [] }] }],
+      3,
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('switch', { name: '默认加载 history_list' }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('switch', { name: '默认加载 context_compact' }).getAttribute('aria-checked')).toBe('false')
+  })
 })
