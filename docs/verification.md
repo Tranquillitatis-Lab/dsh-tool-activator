@@ -1,5 +1,23 @@
 # 源码验证记录
 
+## 2026-12-31：适配 dsh 0.4.0-rc.1 / Cordis 4.3
+
+- **基线**：Node.js `24.24.0`，pnpm `11.15.1`，TypeScript `6.0.3`，Vitest `4.1.10`；开发依赖固定 dsh `0.4.0-rc.1`、Cordis `4.3.0`、cosmokit `1.11.0`、schemastery `3.21.0`。`engines.dsh` 为 `^0.4.0-rc.1`，`engines.node` 对齐 dsh 0.4 的 `^24.22.3 || >=26.13.1`，peer `@deepseek-ai/dsh` 为 `^0.4.0-rc.1`。
+- **适配点**：
+  - 按 `v0.4.0-alpha.3` 指南把 MessageSourceMap 的 `tool-activator` 声明从 `@deepseek-ai/dsh-llm` 根入口迁移到 `@deepseek-ai/dsh-llm/types`。
+  - DSH 0.4 由 `@deepseek-ai/dsh-tool-registry-ptc` 导出 `renderToolsSdk`；`src/sdk-render.ts` 增加该宿主包探测并保留旧宿主回退，`renderToolsSdkPy` 改为可选。`renderSdk` 在宿主无 Python 渲染器时抛出明确错误。
+  - 依赖调整：移除已停止发布的 `@deepseek-ai/dsh-workflow-ptc`，补上 `@deepseek-ai/dsh-typert-protocol`；移除 DSH 0.4 已删除的 workflow / ralph / structured_output 内置节映射。
+  - 宿主接口核对：`ctx.tools.getAll/get/register/execute/guard/restrict`、`ctx.systemPrompt`、`ctx.sessionProjections`、`ctx.agents`、审批、技能、沙箱策略、`system-prompt/assemble` 的 `AssembleContext.agent` 与 `typertRemote` 绑定在 0.4.0-rc.1 类型和真实运行中保持可用；`engines.dsh` 仅声明 `^0.4.0-rc.1`。默认 native root 下掩码、激活提交与目录提示行为保持一致。
+- **门禁**：`pnpm run lint`、`pnpm run typecheck`、`pnpm run test -- --run`（16 个文件、270 个用例全部通过）、`pnpm run build` 均退出 `0`。新增 `src/sdk-render.test.ts`，用真实 `@deepseek-ai/dsh-tool-registry-ptc` 0.4.0-rc.1 渲染器验证发现路径。
+- **真实 DSH 0.4.0-rc.1 验证**：
+  - 使用 `pnpm pack` 从本分支源码打包并安装到隔离 `DSH_HOME` 的 headless profile（`dsh plugin --profile e2e add <tarball>`），`--dump-config` 输出包含 `# == dsh-tool-activator` 与 `tool-activator` 行；CLI 启动与退出无错误输出。
+  - headless 流程配合 `@deepseek-ai/dsh-llm-mock-server@0.4.0-rc.1` 脚本化响应（`tool_call_success,success`，工具 `activate_tools`，参数 `{"identifiers":["pwsh"],"reason":"verify activation"}`，`DSH_PERMISSION_MODE=danger-full-access`）：首个主请求声明 `activate_tools, edit, glob, grep, read, skill, todo_write, write`（Windows 下 `pwsh` 已安装但未声明；`pwsh` 出现在 `<available_tools>` 目录）；激活工具返回 `success:true`；下一主请求声明新增 `pwsh`，并收到宿主的 `tool_addition` 系统消息；进程退出码 `0`，stdout 为 `ACTIVATION_E2E_DONE`。
+  - 另以未激活的 `bash` 标识调用时返回 `Not found: bash` 且不激活任何工具，符合 Windows 下 bash 工具被宿主禁用的事实。
+  - Web profile：启动 `dsh --profile web-e2e --no-open --port 3189` 后，客户端模块清单包含 `dsh-tool-activator`，插件 client bundle HTTP 200 下发；`POST /api/toolActivator/catalog` 通过 Connection 信封调用返回 `ok:true` 及工具目录。
+  - PTC root 组合（profile patch 禁用 `tool-registry-native`、启用 `tool-registry-ptc`）下插件可加载并完成 headless 请求（退出码 `0`，首个请求工具仅 `run_code`）；0.4 的 PTC root 对 scope 只暴露程序入口，插件沿用现有边界不在该模式下做工具掩码。
+- **真实 DSH 0.4.0-rc.2 验证**：同一产物安装进隔离 profile 成功，headless 脚本化流程通过：首个主请求声明 8 个工具（基础工具 + `activate_tools`，`pwsh` 隐藏），激活后下一主请求声明 9 个工具（新增 `pwsh`）并带 `tool_addition`，进程退出码 `0`，stdout 为 `ACTIVATION_E2E_RC2_DONE`。
+- **未验证与限制**：真实模型 provider 未调用（使用 DSH 自带 mock server 的脚本化协议响应）；未做真实浏览器/GUI 点击验收（本次未改动 UI，仅核验 Web 服务器启动、client bundle 下发与 Remote RPC）；PTC root 模式下插件不参与工具掩码。发布按仓库既有 v* 标签工作流由具有上游写权限的维护者执行。
+
 ## 2026-12-12：适配 dsh 0.3.0-alpha.1
 
 - 机制：0.3.0 把工具声明交给工具注册表（模型步捕获 `ctx.tools.getAll(agent)` → provider 投影进提示词），`tools.resolve()` admission 与 `system-prompt/assemble` 里的声明表都已不存在。按需加载改由宿主的 per-agent 掩码实现：`agent.ctx.tools.restrict({ deny })`；激活提交时用合并后的历史重算，下一步即生效。

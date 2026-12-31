@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.10.0
+
+适配 dsh `0.4.0-rc.1` 与 Cordis `4.3`（破坏性依赖基线升级，不再支持 dsh 0.3.x）。
+
+### 适配
+
+- 开发依赖升级到 dsh `0.4.0-rc.1`、Cordis `4.3.0`、cosmokit `1.11.0`、schemastery `3.21.0`；新增 `engines.dsh: ^0.4.0-rc.1` 并把 `engines.node` 对齐为 `^24.22.3 || >=26.13.1`，peer `@deepseek-ai/dsh` 提升为 `^0.4.0-rc.1`。
+- LLM 消息来源扩展改在 `@deepseek-ai/dsh-llm/types` 的 `MessageSourceMap` 上声明。
+- PTC SDK 渲染器改为从 `@deepseek-ai/dsh-tool-registry-ptc` 探测（保留旧宿主回退），Python SDK 渲染器改为可选；DSH 0.4 只提供 TypeScript 渲染器，缺失时给出明确错误。
+- 移除已停止发布的 `@deepseek-ai/dsh-workflow-ptc` 开发依赖，补上 `@deepseek-ai/dsh-typert-protocol`；移除 DSH 0.4 已删除的 workflow / ralph / structured_output 内置节映射。
+
+### 验证
+
+- 新增 SDK 渲染器发现用例；lint、typecheck、test（16 个文件、270 个用例）、build 通过。
+- 真实 DSH `0.4.0-rc.1` / `0.4.0-rc.2`：打包产物可安装进隔离 profile；headless + 脚本化 mock LLM 完成 `activate_tools` 激活，下一轮请求声明新增 `pwsh` 并收到宿主 `tool_addition`；Web profile 下客户端 bundle 正常下发、`toolActivator/catalog` RPC 返回正常；PTC root 组合可加载并完成请求。
+- 细节见 [docs/verification.md](docs/verification.md)。
+
 ## 0.9.0
 
 适配 dsh `0.3.0-alpha.1`。

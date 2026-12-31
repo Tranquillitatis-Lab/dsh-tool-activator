@@ -13,7 +13,7 @@
 为 DeepSeek Harness (DSH) 减少初始工具上下文：默认仅展示基础工具，其余工具通过 `activate_tools` 按需加载。
 </div>
 
-* **系统要求**：DSH $\ge$ `0.3.0-alpha.1`；Node.js $\ge$ `22.19.0`。
+* **系统要求**：DSH `^0.4.0-rc.1`；Node.js `^24.22.3 || >=26.13.1`。
 
 ---
 
@@ -41,7 +41,7 @@
 | 目标 | `get_goal`、`create_goal`、`update_goal` |
 | 会话检索 | `session_search`、`session_event_search`、`session_trace`、`session_event_trace`、`session_event_read` |
 | 代码智能 | `lsp` |
-| 编排 | `subagent`、`subagent_fork`、`workflow`、`ralph`、`structured_output` |
+| 编排 | `subagent`、`subagent_fork` |
 
 此外，任意已安装插件的工具都可作为标识请求；开启 `autoGroupMcp` 时，`mcp__server__tool` 还会按 server 聚合为 `mcp.server`。
 
@@ -69,11 +69,9 @@
 
 同一批变化只提示一次。重复组装提示词、激活失败或取消都不会消耗提示，单纯从未激活变为已激活也不算目录变动。Agent 重建或插件重载后重新建立基线。
 
-### 激活不重写请求头
+### 激活后的工具声明
 
-路由声明支持对话中途变更工具时（`deepseek-flash` 等，见模型目录的 `toolUpdate`），插件把**全部**工具一次性声明出去：基础工具正常声明，其余标 `defer_loading`（不占上下文 token）。激活因此不改动声明列表，只在会话尾部追加一条 `tool_addition`，提供方此前缓存的前缀保持有效。
-
-不支持该能力的路由退回"按激活状态过滤声明列表"，功能不变，但每次新激活会重算一次请求头。
+激活提交时插件立即重算该 session 的工具掩码，下一步模型请求就会声明新激活的工具。DSH 会记录工具声明变化并在会话中投影 `tool_addition`；插件不再改写声明表，也不替其他工具写 `defer_loading`。
 
 ---
 
@@ -106,8 +104,8 @@
 
 ---
 
-* **测试情况**：2026-10-11 完全权限修复后，12 个文件、304 个用例全部通过；lint、类型检查与 Build 同样通过。
-* **未验证项**：真实 GUI E2E、打包发布及真实 profile 验证。
+* **测试情况**：2026-12-31 适配 DSH 0.4.0-rc.1 后，16 个文件、270 个用例全部通过；lint、类型检查与 Build 同样通过。
+* **验证记录**：真实 DSH 0.4.0-rc.1 / 0.4.0-rc.2 的隔离 profile 安装、headless 激活流程与 Web 端 RPC 验证见 [docs/verification.md](docs/verification.md)。
 
 ---
 

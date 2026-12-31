@@ -1,7 +1,7 @@
 import type { ToolSchema } from '@deepseek-ai/dsh-llm'
 import type { ToolGroup } from './shared'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'tool-activator': { kind: 'tool-activator' }
   }
