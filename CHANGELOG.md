@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### 新增
+
+- **支持 PTC root 下的按需激活。** 当 profile 禁用 `tool-registry-native` 并启用 `tool-registry-ptc` 时，插件从宿主生成的 `tools:sdk` 段发现程序绑定（DSH 0.4.1+ 用公开的 `ctx.tools.getRegistration()` 取完整定义；0.4.0 基线用 SDK 文本解析并过滤），继续通过 agent 作用域的 `ctx.tools.restrict()` 隐藏未激活绑定，并在激活提交后于下一步 SDK 中提供新工具。`activate_tools` 作为 PTC binding 执行时，执行、审批、回执提交与 guard 校验均按同一路径生效；未激活 binding 的调用仍被 guard 拒绝。
+- 兼容 DSH 0.4.0-rc.1/rc.2 的逐工具 SDK 文本格式与 DSH 0.4.1-alpha.1 的 `ToolArgsMap` 接口格式；native root 路径保持不变。
+
+### 验证
+
+- 新增 `src/ptc.test.ts`（SDK 解析/过滤两种格式 + PTC 宿主集成，含 `getRegistration` 与 SDK 文本回退两条路径）；`pnpm run lint --fix`、`pnpm run typecheck`、`pnpm run test -- --run`、`pnpm run build` 全部通过。
+- 真实 DSH 0.4.1-alpha.1 与 0.4.0-rc.1 的隔离 profile + headless + mock LLM：首轮 SDK 仅基础工具与 `activate_tools`，程序内激活 `pwsh` 后下一步 SDK 出现 `tools.pwsh`，未激活调用返回 guard 拒绝；native root 回归通过。细节见 [docs/verification.md](docs/verification.md)。
+
 ## 0.10.0
 
 适配 dsh `0.4.0-rc.1` 与 Cordis `4.3`（破坏性依赖基线升级，不再支持 dsh 0.3.x）。

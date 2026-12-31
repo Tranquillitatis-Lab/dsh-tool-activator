@@ -11,6 +11,8 @@
 [![License][license-src]][license-href]
 
 为 DeepSeek Harness (DSH) 减少初始工具上下文：默认仅展示基础工具，其余工具通过 `activate_tools` 按需加载。
+
+同时支持 native root 与 PTC root（`tool-registry-ptc`）：PTC 模式下未激活绑定同样从程序 SDK 中隐藏，激活后的下一步 SDK 会包含新工具。
 </div>
 
 * **系统要求**：DSH `^0.4.0-rc.1`；Node.js `^24.22.3 || >=26.13.1`。

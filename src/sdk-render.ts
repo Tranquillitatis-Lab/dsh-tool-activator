@@ -16,8 +16,8 @@ export interface ToolSdkSchema {
   output?: unknown
 }
 
-/** Renders the tool SDK for one language. */
-export type RenderToolsSdk = (schemas: ToolSdkSchema[]) => string
+/** Renders the tool SDK for one language; newer hosts also select the program syntax. */
+export type RenderToolsSdk = (schemas: ToolSdkSchema[], programFormat?: string) => string
 
 export interface ToolSdkRenderers {
   renderToolsSdk: RenderToolsSdk
