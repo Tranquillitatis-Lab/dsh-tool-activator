@@ -24,9 +24,6 @@ export const FIRST_PARTY_SECTION_TOOLS: Readonly<Record<string, readonly string[
   'tool:goal': ['get_goal', 'create_goal', 'update_goal'],
   'tool:session-query': ['session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read'],
   'tool:lsp': ['lsp'],
-  'tool:ralph': ['ralph'],
-  'tool:workflow': ['workflow'],
-  'tool:structured_output': ['structured_output'],
   'tool:subagent': ['subagent'],
   'tool:subagent_fork': ['subagent_fork'],
 }

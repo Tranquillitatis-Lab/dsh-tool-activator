@@ -299,8 +299,12 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     if (language === 'typescript')
       return renderToolsSdk(schemas)
     if (language === 'python')
-      return renderToolsSdkPy(schemas)
+      return renderToolsSdkPy ? renderToolsSdkPy(schemas) : throwPythonSdkUnavailable()
     throw new Error(`dsh-tool-activator cannot present the PTC SDK for language ${String(language)}`)
+  }
+
+  function throwPythonSdkUnavailable(): never {
+    throw new Error('dsh-tool-activator cannot present the PTC SDK for language python: this host provides no Python SDK renderer')
   }
 
   async function lookupOptions(agent: Agent, signal: AbortSignal): Promise<SkillViewOptions> {
