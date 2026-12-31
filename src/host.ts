@@ -1,7 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ContentBlock, ToolSchema } from '@deepseek-ai/dsh-llm'
-import type {} from '@deepseek-ai/dsh-ptc-runtime'
+import type { PtcProgramFormat } from '@deepseek-ai/dsh-ptc-runtime'
 import type {} from '@deepseek-ai/dsh-sandbox-policy'
 import type { ProjectionHandle } from '@deepseek-ai/dsh-session-projection'
 import type { SkillDefinition, SkillViewOptions } from '@deepseek-ai/dsh-skill'
@@ -19,6 +19,7 @@ import { validatePolicy } from './config'
 import { ACTIVATION_CONTEXT_NAME, ACTIVATION_CONTEXT_ORDER, ACTIVATION_PRODUCER, ACTIVATION_PROJECTION_KEY, ACTIVATION_VERSION, ACTIVATOR_TOOL_NAME } from './constants'
 import { emptyActivationHistory, foldActivationEvent, mergeActivation } from './history'
 import { filterPromptAssembly } from './prompt'
+import { filterPtcSdkText, parsePtcSdkBindings } from './ptc'
 import { provideToolActivatorRemote } from './remote'
 import { ActivatorExecutionRuntime } from './runtime'
 import { loadToolSdkRenderers } from './sdk-render'
@@ -32,6 +33,17 @@ interface ActivationExecution {
 
 interface DirectoryCapability {
   ensure: (agent: Agent, signal?: AbortSignal) => Promise<string>
+}
+
+interface RegistrationReader {
+  getRegistration?: (name: string, scope?: Agent) => ToolDefinition | undefined
+}
+
+interface PtcAgentState {
+  /** The bindings this plugin has discovered for the agent, including ones its mask currently hides. */
+  schemas: Map<string, ToolSchema>
+  /** Binding names the host's last SDK section showed for this agent. */
+  visible: Set<string>
 }
 
 export async function installToolActivator(ctx: Context, config: ToolActivatorConfig): Promise<void> {
@@ -61,6 +73,8 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
    * generic unknown-tool failure.
    */
   const gateState = new WeakMap<Agent, { managed: ReadonlySet<string>, enabled: ReadonlySet<string> }>()
+  const ptcStates = new WeakMap<Agent, PtcAgentState>()
+  const tool = createActivatorTool(execute)
 
   function syncGateState(agent: Agent, catalog: ToolCatalogItem[], enabled: ReadonlySet<string>): Set<string> {
     const previous = enabledSeen.get(agent)
@@ -95,6 +109,79 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     applyHiding(agent, catalog, enabledToolNames(catalog, policy, activatedHistoryOf(agent).activatedToolIds))
   }
 
+  function ptcStateOf(agent: Agent): PtcAgentState {
+    let state = ptcStates.get(agent)
+    if (state === undefined) {
+      state = { schemas: new Map(), visible: new Set() }
+      ptcStates.set(agent, state)
+    }
+    return state
+  }
+
+  function registrationReader(): RegistrationReader | undefined {
+    const tools = ctx.tools as typeof ctx.tools & RegistrationReader
+    return typeof tools.getRegistration === 'function' ? tools : undefined
+  }
+
+  function registrationOf(agent: Agent, name: string): ToolDefinition | undefined {
+    const reader = registrationReader()
+    if (reader === undefined)
+      return undefined
+    try {
+      return reader.getRegistration?.(name, agent)
+    }
+    catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Discover the PTC root's bindings from the host's own SDK section. The
+   * SDK section is the only public enumeration of PTC bindings in DSH 0.4.0;
+   * full definitions come from getRegistration when the host provides it.
+   */
+  function discoverPtcBindings(agent: Agent, sdkText: string): void {
+    const parsed = parsePtcSdkBindings(sdkText)
+    const state = ptcStateOf(agent)
+    state.visible = new Set(parsed.names)
+    for (const name of parsed.names) {
+      const definition = registrationOf(agent, name)
+      const existing = state.schemas.get(name)
+      if (definition !== undefined) {
+        state.schemas.set(name, { name, description: definition.description, parameters: definition.parameters })
+      }
+      else if (existing === undefined) {
+        state.schemas.set(name, { name, description: parsed.descriptions.get(name) ?? '', parameters: {} })
+      }
+    }
+  }
+
+  function prunePtcBindings(agent: Agent, enabled: ReadonlySet<string>): void {
+    const state = ptcStates.get(agent)
+    if (state === undefined)
+      return
+    for (const name of [...state.schemas.keys()]) {
+      if (!state.visible.has(name) && enabled.has(name))
+        state.schemas.delete(name)
+    }
+  }
+
+  function activatorRegistered(agent: Agent): boolean {
+    const reader = registrationReader()
+    if (reader !== undefined) {
+      try {
+        return reader.getRegistration?.(ACTIVATOR_TOOL_NAME, agent) === tool
+      }
+      catch {
+        return false
+      }
+    }
+    if (ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) === tool)
+      return true
+    const state = ptcStates.get(agent)
+    return state?.visible.has(ACTIVATOR_TOOL_NAME) === true && state.schemas.has(ACTIVATOR_TOOL_NAME)
+  }
+
   // The mask removes the tool from the agent's scope, so execution is the place an
   // inactive name still arrives: the model can call a schema it saw before the
   // activation that never happened, and the host would answer "unknown tool".
@@ -125,7 +212,6 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
         skills = undefined
     })
   })
-  const tool = createActivatorTool(execute)
   tool.finalizeContent = finalize
 
   ctx.effect(() => () => {
@@ -161,9 +247,12 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     if (context.scope !== agent)
       throw new Error('dsh-tool-activator requires the exact agent scope for prompt assembly')
     context.signal?.throwIfAborted()
+    const ptcSdkSection = assembly.sections.find(section => section.name === 'tools:sdk')
+    if (ptcSdkSection !== undefined)
+      discoverPtcBindings(agent, ptcSdkSection.text)
     const catalog = catalogOf(agent, policy)
     const history = historyOf(agent)
-    if (ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) === undefined) {
+    if (!activatorRegistered(agent)) {
       // Nothing named activate_tools is visible in this scope — a restriction
       // denied it or the host never exposed it. Hiding the discoverable tools
       // would then hand the model a directory it cannot act on, so present the
@@ -173,12 +262,19 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     // The declarations themselves are provider-owned in 0.3.0; the mask this
     // applies is what withholds an inactive tool from the next captured step.
     const enabled = applyHiding(agent, catalog, enabledToolNames(catalog, policy, history.activatedToolIds))
+    if (ptcSdkSection !== undefined)
+      prunePtcBindings(agent, enabled)
     const instructions = enabled.has('skill') && ctx.tools.get('skill', agent)
       ? history.activatedSkills.flatMap(skill => skill.instructions === undefined ? [] : [skill.instructions])
       : []
-    const sdk = assembly.sections.some(section => section.name === 'tools:sdk' && section.text.length > 0)
-      ? await renderSdk(ctx.tools.getAll(agent).filter(definition => definition.name !== 'run_code' && enabled.has(definition.name)))
-      : undefined
+    let sdk: string | undefined
+    if (ptcSdkSection !== undefined) {
+      if (ptcSdkSection.text.length > 0)
+        sdk = await renderPtcSdk(agent, enabled, ptcSdkSection.text)
+    }
+    else if (assembly.sections.some(section => section.name === 'tools:sdk' && section.text.length > 0)) {
+      sdk = await renderSdk(ctx.tools.getAll(agent).filter(definition => definition.name !== 'run_code' && enabled.has(definition.name)))
+    }
     const presentation = filterPromptAssembly(assembly, catalog, policy, enabled, sdk, instructions)
     rememberInitialCatalog(agent, catalog)
     return presentation
@@ -229,7 +325,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     signal.throwIfAborted()
     requireAgent(agent)
     const policy = policySnapshot()
-    if ((requiresApproval(agent, policy) && !record.approved) || ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) !== tool)
+    if ((requiresApproval(agent, policy) && !record.approved) || !activatorRegistered(agent))
       throw new Error('Tool activation is disabled or its configuration changed before the request could commit')
     return policy
   }
@@ -265,7 +361,14 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
    */
   function knownSchemas(agent: Agent): ToolSchema[] {
     const unscoped = scopedSchemas(undefined)
-    return hiding.completeCatalog(agent, scopedSchemas(agent) ?? [], unscoped)
+    const native = hiding.completeCatalog(agent, scopedSchemas(agent) ?? [], unscoped)
+    const ptc = ptcStates.get(agent)
+    if (ptc === undefined || ptc.schemas.size === 0)
+      return native
+    const merged = new Map(native.map(tool => [tool.name, tool]))
+    for (const [name, tool] of ptc.schemas)
+      merged.set(name, tool)
+    return [...merged.values()]
   }
 
   function scopedSchemas(scope: Agent | undefined): readonly ToolDefinition[] | undefined {
@@ -287,7 +390,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
       reportedCatalogs.set(agent, catalogSnapshot(catalog))
   }
 
-  async function renderSdk(candidates: readonly ToolDefinition[]): Promise<string> {
+  async function renderSdk(candidates: readonly ToolDefinition[], programFormat?: PtcProgramFormat): Promise<string> {
     const { renderToolsSdk, renderToolsSdkPy } = await loadToolSdkRenderers()
     const schemas: Parameters<typeof renderToolsSdk>[0] = []
     for (const definition of candidates) {
@@ -297,10 +400,27 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     }
     const language = ctx.get('ptcRuntime')?.language
     if (language === 'typescript')
-      return renderToolsSdk(schemas)
+      return renderToolsSdk(schemas, programFormat)
     if (language === 'python')
       return renderToolsSdkPy ? renderToolsSdkPy(schemas) : throwPythonSdkUnavailable()
     throw new Error(`dsh-tool-activator cannot present the PTC SDK for language ${String(language)}`)
+  }
+
+  async function renderPtcSdk(agent: Agent, enabled: ReadonlySet<string>, hostSdk: string): Promise<string> {
+    const state = ptcStates.get(agent)
+    if (registrationReader() !== undefined && state !== undefined) {
+      const candidates: ToolDefinition[] = []
+      for (const name of state.schemas.keys()) {
+        if (name === 'run_code' || !enabled.has(name))
+          continue
+        const definition = registrationOf(agent, name)
+        if (definition !== undefined)
+          candidates.push(definition)
+      }
+      if (candidates.length > 0)
+        return await renderSdk(candidates, ctx.get('ptcRuntime')?.programFormat)
+    }
+    return filterPtcSdkText(hostSdk, enabled)
   }
 
   function throwPythonSdkUnavailable(): never {
@@ -330,7 +450,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
     const signal = AbortSignal.any([exec.signal, lifetime.signal])
     signal.throwIfAborted()
     const initialPolicy = policySnapshot()
-    if (ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) !== tool)
+    if (!activatorRegistered(agent))
       throw new Error('Tool activation is disabled by the current plugin configuration or scope')
     const record: ActivationExecution = { agent, identifiers: new Set(args.identifiers), approved: false }
     executions.set(exec.token, record)
@@ -414,7 +534,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
       const agent = requireAgent(exec.agent)
       const policy = policySnapshot()
       if (!issued || issued.agent !== agent || exec.signal.aborted
-        || (requiresApproval(agent, policy) && !issued.approved) || ctx.tools.get(ACTIVATOR_TOOL_NAME, agent) !== tool) {
+        || (requiresApproval(agent, policy) && !issued.approved) || !activatorRegistered(agent)) {
         return [{ type: 'text', text: 'Tool activation was not committed because the live scope, approval, or configuration changed. Retry after checking the current tool catalog.' }]
       }
       const activation = parseActivation(result.value)
@@ -464,6 +584,7 @@ export async function installToolActivator(ctx: Context, config: ToolActivatorCo
   }
 
   function clearAgent(agent: Agent): void {
+    ptcStates.delete(agent)
     for (const [token, value] of executions) {
       if (value.agent === agent)
         executions.delete(token)

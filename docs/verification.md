@@ -1,5 +1,25 @@
 # 源码验证记录
 
+## 2026-12-31：PTC root 下的按需激活
+
+- **背景**：DSH 0.4 的 PTC root（`tool-registry-ptc`）顶层只暴露 `run_code`，其它工具（包括插件的 `activate_tools`）变成程序 binding；0.4.0 基线类型没有公开绑定枚举，0.4.1-alpha.1 新增 `ToolsService.getRegistration(name, scope)`。
+- **实现**：
+  - 在 `system-prompt/assemble` 中先读取宿主生成的 `tools:sdk` 段发现 binding 名称；宿主提供 `getRegistration` 时取完整 `ToolDefinition`，缺失时（0.4.0-rc.1/rc.2）解析 SDK 文本并用同一文本的接口/区块过滤作为 SDK 渲染回退。
+  - 发现结果按 agent 缓存（含被 `restrict` 隐藏的 binding），继续用 `agent.ctx.tools.restrict({ deny })` 隐藏未激活项，基础工具与已激活项保留；`activate_tools` 的权限/审批/回执/最终校验改用 registration 判定，PTC binding 调用同样生效。
+  - 兼容两种 SDK 文本：0.4.0-rc.1/rc.2 的 `Available \`run_code\` tool \`name\`` 区块与 0.4.1-alpha.1 的 `ToolArgsMap` / `ToolOutputMap` 接口。
+- **单元/集成测试**：新增 `src/ptc.test.ts`，覆盖两种 SDK 格式的解析与过滤、`getRegistration` 与 SDK 文本回退两条路径下的首轮隐藏、激活提交、下一步 SDK 解锁、guard 拒绝及 `<available_tools>` 变化。
+- **真实 DSH 0.4.1-alpha.1（隔离 `DSH_HOME` + `pnpm pack` 产物）**：
+  - PTC profile（禁用 `tool-registry-native`、启用 `tool-registry-ptc`）配合 `@deepseek-ai/dsh-llm-mock-server@0.4.1-alpha.1` 的 `tool_call_success`：首个主请求 `tools` 只有 `run_code`，其 SDK 含 `tools.activate_tools` 与基础 binding、不含 `tools.pwsh`；`run_code` 程序内 `await tools.activate_tools({ identifiers: ['pwsh'], reason: ... })` 返回 `success:true` 回执，下一主请求的 SDK 含 `tools.pwsh`，进程退出 `0`。
+  - 同一 profile 下 `run_code` 程序尝试 `await tools.pwsh(...)` 且未先激活：结果被 guard 拒绝（`Tool "pwsh" is installed but not activated in this session...`），下一主请求 SDK 仍不含 `tools.pwsh`，进程退出 `0`。
+  - native root 回归（显式禁用 `tool-registry-ptc`、启用 `tool-registry-native`）：首个请求声明 8 个基础工具 + `activate_tools`，激活后下一请求声明新增 `pwsh` 并包含宿主 `tool_addition`，进程退出 `0`。
+- **真实 DSH 0.4.0-rc.1（隔离 `DSH_HOME`）**：同一 PTC profile + mock server；通过 SDK 文本回退（无 `getRegistration`）首轮隐藏 `pwsh`，激活后下一请求 SDK 含 `tools.pwsh`，未激活调用同样被 guard 拒绝，进程退出 `0`。
+- **门禁**：`pnpm run lint --fix`、`pnpm run typecheck`、`pnpm run test -- --run`、`pnpm run build` 均退出 `0`；全量测试 17 个文件、278 个用例全部通过。
+- **已知限制**：
+  - 0.4.0-rc.1 基线没有 `getRegistration`，binding 定义来自 SDK 文本解析（描述可用，参数 schema 以宿主 SDK 文本原样过滤而非重建）；未来若宿主 SDK 文本格式变化需同步适配。
+  - 0.4.1-alpha.1 headless 启动时本机出现 `approval`/`permission` pending 警告（native 与 PTC profile 同样出现，脚本化 `danger-full-access` 下不影响运行），未在本轮归因；不属于插件改动引入。
+  - 无 live agent 时 PTC root 的设置页目录只能看到 `run_code` / `activate_tools` 等可从 unscoped 视图读出的条目，无法枚举尚未通过任一 agent 装配发现的 binding。
+  - 仅使用脚本化 mock LLM 与 headless profile 验证，未调用真实模型 provider，也未做真实浏览器 GUI 点击验收。
+
 ## 2026-12-31：适配 dsh 0.4.0-rc.1 / Cordis 4.3
 
 - **基线**：Node.js `24.24.0`，pnpm `11.15.1`，TypeScript `6.0.3`，Vitest `4.1.10`；开发依赖固定 dsh `0.4.0-rc.1`、Cordis `4.3.0`、cosmokit `1.11.0`、schemastery `3.21.0`。`engines.dsh` 为 `^0.4.0-rc.1`，`engines.node` 对齐 dsh 0.4 的 `^24.22.3 || >=26.13.1`，peer `@deepseek-ai/dsh` 为 `^0.4.0-rc.1`。
